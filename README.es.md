@@ -16,7 +16,7 @@ Si el modelo no trae huesos, se los arma. No necesitas Unity, UniVRM ni internet
 - **Abre** `.blend`, `.fbx`, `.obj`, `.dae` y `.glb`, y busca cerca las texturas perdidas.
 - **Huesos:** reconoce Mixamo, Rigify, VRoid, Unreal, 3ds Max Biped y rigs sin nombres. Si no hay, crea el esqueleto y los pesos.
 - **Cara:** mueve los párpados y labios que tu modelo ya tiene, o usa sus shape keys y hojas de caras.
-- **Física:** pelo, faldas, listones y capas, con colisiones con el cuerpo.
+- **Física:** pelo, faldas, listones, capas y colas, con colisiones con el cuerpo.
 - **Exporta:** pose en T, sombra toon, contorno, miniatura y ficha del modelo, en VRM 0.x, VRM 1.0 o los dos a la vez.
 - **Tu archivo está a salvo:** la exportación trabaja sobre una copia temporal.
 
@@ -80,7 +80,7 @@ Revisa cómo quedan y, si no te gustan, deshaz con Ctrl+Z.
 ## Límites conocidos
 
 - Los esqueletos que crea no tienen huesos en los dedos.
-- A los modelos que ya traen huesos no les agrega huesos nuevos de falda o capa. Sí puedes marcar los que ya tengan como física.
+- A los modelos que ya traen huesos no les agrega huesos nuevos de falda, capa o cola. Sí puedes marcar los que ya tengan como física.
 - Los modelos sin huesos deben estar de pie, en T o en A. No puede deshacer una pose dramática.
 - Con más de unos 250 mil puntos, crear el esqueleto se vuelve lento. Reduce antes el modelo con Decimate.
 - Solo humanoides: nada de cuatro patas.

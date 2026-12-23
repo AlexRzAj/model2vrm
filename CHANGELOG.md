@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.7.0
+
+- **Tails**: Create skeleton finds a tail that starts at the back of the hips, separate or joined to the body, and gives it one chain with physics.
+- A tail to one side no longer triggers the unusable pose warning.
+- **Loose textures**: if a material arrives without an image and there is a texture with its name next to the model (`Femme_Tail_BaseColor.png` for `Tail`), it is added on open. Materials left without a texture are listed.
+
 ## 2.6.1
 
 - A-pose models with wide clothes: the arm now turns from inside the shoulder, so a lowered arm hangs in one line instead of looking broken.

@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 6, 1),
+    "version": (2, 7, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,11 +29,13 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.6"
+MARCA = "model2vrm 2.7"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Puse las texturas de: %s": "Textures added to: %s",
+    "Sin textura: %s": "No texture found for: %s",
     "Es muy pesado (%d mil puntos) y Blender puede quedarse sin responder unos %d minutos. Lo que más pesa: %s. Redúcelo con el modificador Decimate": "It is very heavy (%d thousand vertices) and Blender may stop responding for about %d minutes. Heaviest parts: %s. Reduce it with the Decimate modifier",
     "Su pose no sirve para crear el esqueleto: un lado del cuerpo no se parece al otro. Tiene que estar de pie, en T o en A, con los dos pies en el suelo": "Its pose cannot be used to create the skeleton: one side of the body does not match the other. It must stand in T-pose or A-pose, with both feet on the ground",
     "Si igual quieres intentarlo, pulsa Crear esqueleto otra vez": "To try anyway, press Create skeleton again",
@@ -3413,6 +3415,108 @@ def poner_esqueleto(J, nombre):
     return a
 
 
+COLA = r"(?<!pony)(?<!twin)(?<!coat)(?<!cock)(?<!de)(?<!pig)(?<!hair)tail(?!or)|(?<![a-z])cola(?![a-z])|shippo|sippo|尻尾|しっぽ"
+
+
+def recorrer(pu, ve, ini, den=None):
+    """distancia andando por la superficie desde unos puntos"""
+    import heapq
+
+    D = {int(i): 0.0 for i in ini}
+    Q = [(0.0, i) for i in D]
+    while Q:
+        d, i = heapq.heappop(Q)
+        if d > D[i]:
+            continue
+        for k in ve.get(i, ()):
+            if den is not None and not den[k]:
+                continue
+            e = d + float(np.linalg.norm(pu[k] - pu[i]))
+            if e < D.get(k, 1e9):
+                D[k] = e
+                heapq.heappush(Q, (e, k))
+    return D
+
+
+def buscar_colas(pu, ev, isla, pelo, hint, H, z0, x0):
+    """colas: una pieza larga que nace en la cadera, por detras, y se aleja del cuerpo. Suelta o pegada a la piel"""
+    R = []
+    to = pu[(np.abs(pu[:, 0] - x0) < 0.09 * H) & (np.abs(pu[:, 2] - z0 - 0.66 * H) < 0.08 * H) & ~pelo & ~hint]
+    if len(to) < 8:
+        return R
+    yt = (np.percentile(to[:, 1], 5) + np.percentile(to[:, 1], 95)) / 2
+    pel = np.array([x0, yt + 0.05 * H, z0 + 0.52 * H])
+    ve = {}
+
+    def medir_cola(j, lim, nom):
+        """j: puntos de la candidata -> linea central desde la cadera hasta la punta"""
+        den = np.zeros(len(pu), bool)
+        den[j] = True
+        k = j[np.argsort(np.linalg.norm(pu[j] - pel, axis=1))[: max(3, len(j) // 60)]]
+        e0 = recorrer(pu, ve, k[:1], den)
+        # el borde de la base: la punta contraria a lo mas lejano
+        f_ = max(e0, key=e0.get)
+        e1 = recorrer(pu, ve, [f_], den)
+        lar = max(e1.values())
+        if len(e1) < 0.6 * len(j) or lar < 0.16 * H:
+            return None
+        ids = np.array(list(e1))
+        t = lar - np.array([e1[i] for i in ids])  # 0 en la base, lar en la punta
+        n = int(np.clip(round(lar / (0.09 * H)), 3, 9))
+        B = np.linspace(0, lar, 2 * n + 1)
+        CE, G = [], []
+        for x in B:
+            q = pu[ids[np.abs(t - x) < 0.6 * lar / (2 * n)]]
+            if len(q) < 3:
+                return None
+            CE.append((q.min(0) + q.max(0)) / 2)
+            e_ = np.linalg.eigvalsh(np.cov((q - q.mean(0)).T))
+            G.append(3.5 * math.sqrt(max(e_[1], 0)))
+        CE, G = np.array(CE), np.array(G)
+        lc = np.linalg.norm(np.diff(CE, axis=0), axis=1).sum()
+        a = CE[0] - [x0, 0, z0]
+        nace = abs(a[0]) < 0.09 * H and 0.36 * H < a[2] < 0.68 * H and CE[0][1] > yt - 0.02 * H
+        sale = np.max(CE[:, 1]) - yt > 0.2 * H or np.max(np.abs(CE[:, 0] - x0)) > 0.24 * H
+        fina = lc > (2.2 if nom else 3.2) * np.median(G) and np.median(G) < 0.2 * H
+        print("COLA?", len(j), "largo %.2f grosor %.2f" % (lc / H, np.median(G) / H), "nace", nace, "sale", sale, "fina", fina)
+        if not (nace and fina and (sale or nom)):
+            return None
+        li = np.stack([np.interp(np.linspace(0, lar, n + 1), B, CE[:, i]) for i in range(3)], 1)
+        T = np.full(len(pu), -1.0)
+        T[ids] = t / lar * n
+        return dict(idx=ids, linea=li, t=T[ids])
+
+    atras = ~pelo & (pu[:, 1] > yt + 0.13 * H)
+    for c in np.unique(isla[hint | atras]):
+        j = np.flatnonzero(isla == c)
+        if len(j) < 12 or pelo[j].mean() > 0.5 or len(j) > 60000:
+            continue
+        nom = hint[j].mean() > 0.5
+        for a, b in ev[isla[ev[:, 0]] == c].tolist():
+            ve.setdefault(a, set()).add(b)
+            ve.setdefault(b, set()).add(a)
+        d = np.ptp(pu[j], axis=0)
+        x = None
+        if d[2] < 0.72 * H or nom:
+            x = medir_cola(j, 0, nom)
+        if x is None and not nom:  # cola cosida al cuerpo: lo que sobresale por detras
+            den = np.zeros(len(pu), bool)
+            den[j[pu[j, 1] > yt + 0.13 * H]] = True
+            q = set(np.flatnonzero(den).tolist())
+            while q:
+                g = np.array(list(recorrer(pu, ve, [next(iter(q))], den)))
+                q -= set(g.tolist())
+                if len(g) > 12 and len(g) < 0.5 * len(j) and (x := medir_cola(g, 1, False)):
+                    x["cosida"] = True
+                    x["atras"] = yt + 0.03 * H
+                    R.append(x)
+            continue
+        if x:
+            x["cosida"] = False
+            R.append(x)
+    return R
+
+
 def piezas(L):
     """junta todas las mallas y separa las piezas sueltas"""
     V = []
@@ -3420,6 +3524,7 @@ def piezas(L):
     D = []
     PE = []
     OJ = []
+    CO_ = []
     k = 0
     for o in L:
         me = o.data
@@ -3441,6 +3546,13 @@ def piezas(L):
                     q[list(f.vertices)] = True
         PE.append(q)
         OJ.append(np.full(n, es_ojo(o)))
+        q = np.full(n, bool(re.search(COLA, o.name, re.I)))
+        hp = [i for i, m in enumerate(me.materials) if m and re.search(COLA, m.name, re.I)]
+        if hp:
+            for f in me.polygons:
+                if f.material_index in hp:
+                    q[list(f.vertices)] = True
+        CO_.append(q)
     V = np.concatenate(V).astype(float)
     E = np.concatenate(E)
     PE = np.concatenate(PE)
@@ -3524,10 +3636,16 @@ def piezas(L):
     np.add.at(oj, u, OJ)
     cu = np.bincount(u, minlength=m)
     pel = pe > 0.5 * cu
+    ci = np.zeros(m)
+    np.add.at(ci, u, np.concatenate(CO_))
+    colas = buscar_colas(pu, ev, r_, pel, ci > 0.5 * cu, H, z0, x0)
+    cola = np.zeros(m, bool)
+    for t in colas:
+        cola[t["idx"]] = True
     capa = np.zeros(m, bool)
     for c in np.unique(r_):  # capas: una tela grande que cuelga por detras del cuerpo
         j = np.flatnonzero(r_ == c)
-        if len(j) < 12 or pel[j].mean() > 0.5:
+        if len(j) < 12 or pel[j].mean() > 0.5 or cola[j].mean() > 0.5:
             continue
         q = pu[j]
         d = np.ptp(q, axis=0)
@@ -3543,7 +3661,21 @@ def piezas(L):
         if ok_ >= 6:
             capa[j] = True
     return dict(
-        V=V, D=D, u=u, m=m, pu=pu, ev=ev, isla=r_, lado=la_, capa=capa, pelo=pel, ojo=oj > 0.5 * cu, H=H, z0=V[:, 2].min()
+        V=V,
+        D=D,
+        u=u,
+        m=m,
+        pu=pu,
+        ev=ev,
+        isla=r_,
+        lado=la_,
+        capa=capa,
+        cola=cola,
+        colas=colas,
+        pelo=pel,
+        ojo=oj > 0.5 * cu,
+        H=H,
+        z0=V[:, 2].min(),
     )
 
 
@@ -3635,9 +3767,11 @@ def buscar_colgantes(Z, seg, cad):
             np.linalg.norm(c - (p + (t - p) * min(1, max(0, float((c - p) @ (t - p) / ((t - p) @ (t - p))))))) for p, t in seg
         )
 
+    for t in Z["colas"]:
+        R.append(dict(tipo="Cola", **t))
     for c in np.unique(Z["isla"]):
         j = np.flatnonzero(Z["isla"] == c)
-        if len(j) < 8:
+        if len(j) < 8 or Z["cola"][j].mean() > 0.5:
             continue
         q = P[j]
         lo, hi = q.min(0), q.max(0)
@@ -4053,7 +4187,7 @@ def pesar(L, a):
     colg = (
         buscar_colgantes(Z, [x for i, x in enumerate(seg) if i not in ojo], seg[hu.index("hips")][0][2]) if "hips" in hu else []
     )
-    suel = Z["capa"].copy()
+    suel = Z["capa"] | Z["cola"]
     for t_ in colg:
         if t_["tipo"] != "Pegada":
             suel[t_["idx"]] = True
@@ -4442,6 +4576,40 @@ def pesar(L, a):
                 )
                 wu[j] = x / x.sum(1, keepdims=True)
                 continue
+            if t["tipo"] == "Cola":
+                F = [k for k in cad if k.startswith("Cola") and np.linalg.norm(sg(cad[k][0])[0] - t["linea"][0]) < 0.03 * H]
+                if not F:
+                    continue
+                Z["tapado"][j] = False
+                b = cad[F[0]]
+                n = len(b)
+                y = t["t"] * n / (len(t["linea"]) - 1)
+                k0 = np.clip((0.5 - y) / 0.5, 0, 1)
+                pi_ = [i for i, x in enumerate(hu) if x in ("UpperLeg", "LowerLeg", "Foot", "Toes")]
+                if t["cosida"]:  # el arranque de la cola es de la cadera: no lo estiran las piernas
+                    me_ = set(j.tolist())
+                    bo_ = [v for v in j.tolist() if any(k not in me_ for k in vec.get(v, ()))]
+                    cerca = recorrer(pu, {v: vec.get(v, ()) for v in np.flatnonzero(pu[:, 1] > t["atras"]).tolist()}, bo_)
+                    for v, d_ in cerca.items():
+                        g_ = 1.0 if v in me_ else min(1.0, max(0.0, 1.5 - d_ / (0.1 * H)))
+                        e_ = wu[v, pi_] * g_
+                        wu[v, pi_] -= e_
+                        wu[v, hu.index("hips")] += e_.sum()
+                an_ = wu[j].copy()
+                if not t["cosida"]:
+                    an_[:] = 0
+                    an_[:, hu.index("hips")] = 1
+                wu[j] = an_ * k0[:, None]
+                x = np.clip(y - 0.5, 0, n - 1 - 1e-6)
+                i0 = np.floor(x).astype(int)
+                f = x - i0
+                f = f * f * (3 - 2 * f)
+                for c in range(n):
+                    q = i0 == c
+                    wu[j[q], ip(b[c])] += ((1 - k0) * (1 - f))[q]
+                    if c + 1 < n:
+                        wu[j[q], ip(b[c + 1])] += ((1 - k0) * f)[q]
+                continue
             if t["tipo"] == "Capa":
                 F = sorted((k for k in cad if k.startswith("Capa")), key=lambda k: int(re.sub(r"\D", "", k) or 0))
                 if len(F) < 2:
@@ -4509,7 +4677,7 @@ def pesar(L, a):
                 C = [
                     (np.linalg.norm(sg(v[0])[0] - t["linea"][0]), k)
                     for k, v in cad.items()
-                    if not k.startswith(("Falda", "Capa")) and (t["tipo"] != "Pelo" or k.startswith("Pelo"))
+                    if not k.startswith(("Falda", "Capa", "Cola")) and (t["tipo"] != "Pelo" or k.startswith("Pelo"))
                 ]
                 if not C or min(C)[0] > 0.08 * H:
                     continue
@@ -4751,6 +4919,9 @@ def poner_colgantes(L, a):
             )
         else:
             n += 1
+            if t["tipo"] == "Cola":
+                C.append(("Cola%d" % n, t["linea"], "Hips", "COLA"))
+                continue
             p = t["linea"][0]
             pa = (
                 "Head"
@@ -5001,6 +5172,10 @@ def dudas(L):
             )
         )
     P = nube(L, tope=40000)[:40000]
+    if n <= 250000:  # una cola a un lado no es una pose torcida
+        Z = piezas(L)
+        if Z["cola"].any():
+            P = nube(L, tope=40000, fuera=Z["cola"][Z["u"]])[:40000]
     g = orientar(P)
     P = P @ giro_eje("z", math.degrees(g)).T
     z0, H = P[:, 2].min(), np.ptp(P[:, 2])
@@ -5052,9 +5227,9 @@ def crear_esqueleto(c, L, nombre):
         P = nube(L)
     Z = piezas(L)
     ojos = []
-    cv = Z["capa"][Z["u"]]
+    cv = (Z["capa"] | Z["cola"])[Z["u"]]
     if cv.any():
-        print("CAPA", int(Z["capa"].sum()), "puntos")
+        print("CAPA", int(Z["capa"].sum()), "puntos, COLA", int(Z["cola"].sum()))
         P = nube(L, fuera=cv)
     centro = lambda: [
         (l, (q.min(0) + q.max(0)) / 2 + [0, np.ptp(q[:, 2]) * 0.4, 0]) for l, j in buscar_ojos(Z).items() for q in [Z["pu"][j]]
@@ -7029,6 +7204,51 @@ class VU_OT_hoja(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def carpetas_de(ruta):
+    d0 = os.path.dirname(os.path.abspath(ruta))
+    return [d0] + [
+        os.path.join(b, x)
+        for b in (d0, os.path.dirname(d0))
+        for x in sorted(os.listdir(b))
+        if os.path.isdir(os.path.join(b, x)) and re.search(r"tex|image|map|material|skin|source", x, re.I)
+    ]
+
+
+def poner_texturas(mats, ruta):
+    """materiales que llegan sin imagen: si al lado hay una con su nombre (Femme_Tail_BaseColor.png para 'Tail'), se la pone"""
+    mats = [m for m in mats if m and m.node_tree and not any(n.type == "TEX_IMAGE" for n in m.node_tree.nodes)]
+    if not mats:
+        return
+    fin = r"(base[ _-]?colou?r|diffuse|albedo|colou?r|diff|alb|col|bc|d)$"
+    C = []
+    for d in carpetas_de(ruta):
+        for f in sorted(os.listdir(d)):
+            t, x = os.path.splitext(f.lower())
+            if x not in (".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tif", ".tiff", ".webp") or re.search(
+                r"normal|rough|metal|specul|height|emiss|opacity|occlu|displac|[ _-](ao|orm|nrm|n|r|m)$", t
+            ):
+                continue
+            k = re.sub(r"[ _.-]*" + fin, "", t) or t
+            C.append((re.sub(r"[^a-z0-9]", "", k), [p for p in re.split(r"[ _.-]+", k) if p], os.path.join(d, f)))
+    ok, sin = [], []
+    for m in mats:
+        n = re.sub(r"[^a-z0-9]", "", re.sub(r"\.\d{3}$", "", m.name.lower()))
+        e = [c for c in C if c[0] == n] or [c for c in C if c[1] and c[1][-1] == n]
+        bs = next((x for x in m.node_tree.nodes if x.type == "BSDF_PRINCIPLED"), None)
+        if not n or not bs or not e or len({os.path.basename(c[2]) for c in e}) > 1:
+            sin.append(m.name)
+            continue
+        t = m.node_tree.nodes.new("ShaderNodeTexImage")
+        t.image = bpy.data.images.load(e[0][2], check_existing=True)
+        t.location = (bs.location.x - 320, bs.location.y)
+        m.node_tree.links.new(t.outputs["Color"], bs.inputs["Base Color"])
+        ok.append(m.name)
+    if ok:
+        avisar(traduce("Puse las texturas de: %s") % ", ".join(ok))
+        if sin:
+            avisar(traduce("Sin textura: %s") % ", ".join(sin))
+
+
 def buscar_texturas(imagenes, ruta):
     """las descargas suelen traer el modelo en 'source' y las texturas en 'textures', con el nombre un poco cambiado"""
     import difflib
@@ -7045,16 +7265,8 @@ def buscar_texturas(imagenes, ruta):
         falta.append(i)
     if not falta:
         return
-    d0 = os.path.dirname(os.path.abspath(ruta))
     C = {}
-    pa = os.path.dirname(d0)
-    dirs = [d0] + [
-        os.path.join(b, x)
-        for b in (d0, pa)
-        for x in sorted(os.listdir(b))
-        if os.path.isdir(os.path.join(b, x)) and re.search(r"tex|image|map|material|skin|source", x, re.I)
-    ]
-    for d in dirs:
+    for d in carpetas_de(ruta):
         for f in sorted(os.listdir(d)):
             if re.search(r"\.(png|jpe?g|tga|bmp|tiff?|webp)$", f, re.I):
                 C.setdefault(lim(f), os.path.join(d, f))
@@ -7123,6 +7335,7 @@ class VU_OT_dae(bpy.types.Operator):
             return {"CANCELLED"}
         try:
             buscar_texturas([i for i in bpy.data.images if i not in ima], F[0])
+            poner_texturas({m for o in bpy.data.objects if o not in antes and o.type == "MESH" for m in o.data.materials}, F[0])
         except OSError:
             pass
         nu = [o for o in bpy.data.objects if o not in antes]

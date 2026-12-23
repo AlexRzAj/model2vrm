@@ -16,7 +16,7 @@ If the model has no bones, it builds them. No Unity, no UniVRM and no internet n
 - **Opens** `.blend`, `.fbx`, `.obj`, `.dae` and `.glb`, and looks for lost textures nearby.
 - **Bones:** recognizes Mixamo, Rigify, VRoid, Unreal, 3ds Max Biped and unnamed rigs. If there are none, it creates the skeleton and the weights.
 - **Face:** moves the eyelids and lips your model already has, or uses its shape keys and face sheets.
-- **Physics:** hair, skirts, ribbons and capes, with body collisions.
+- **Physics:** hair, skirts, ribbons, capes and tails, with body collisions.
 - **Export:** T-pose, toon shading, outline, thumbnail and model info, as VRM 0.x, VRM 1.0 or both at once.
 - **Your file is safe:** the export works on a temporary copy.
 
@@ -80,7 +80,7 @@ Check how they look, and undo with Ctrl+Z if you do not like them.
 ## Known limits
 
 - Skeletons it creates have no finger bones.
-- Models that already have bones do not get new skirt or cape bones. You can still mark existing ones as physics.
+- Models that already have bones do not get new skirt, cape or tail bones. You can still mark existing ones as physics.
 - Models without bones must stand in T-pose or A-pose. It cannot undo a dramatic pose.
 - Above about 250,000 vertices, creating a skeleton gets slow. Reduce the model first with Decimate.
 - Humanoids only: no four-legged characters.
