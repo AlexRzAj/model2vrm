@@ -81,6 +81,8 @@ Revisa cómo quedan y, si no te gustan, deshaz con Ctrl+Z.
 
 - Los esqueletos que crea no tienen huesos en los dedos.
 - A los modelos que ya traen huesos no les agrega huesos nuevos de falda o capa. Sí puedes marcar los que ya tengan como física.
+- Los modelos sin huesos deben estar de pie, en T o en A. No puede deshacer una pose dramática.
+- Con más de unos 250 mil puntos, crear el esqueleto se vuelve lento. Reduce antes el modelo con Decimate.
 - Solo humanoides: nada de cuatro patas.
 - Los materiales procedurales, las partículas de pelo y las simulaciones no caben en un VRM. Hornéalos antes.
 - Los ojos pintados sobre una superficie curva se quedan fijos.

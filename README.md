@@ -81,6 +81,8 @@ Check how they look, and undo with Ctrl+Z if you do not like them.
 
 - Skeletons it creates have no finger bones.
 - Models that already have bones do not get new skirt or cape bones. You can still mark existing ones as physics.
+- Models without bones must stand in T-pose or A-pose. It cannot undo a dramatic pose.
+- Above about 250,000 vertices, creating a skeleton gets slow. Reduce the model first with Decimate.
 - Humanoids only: no four-legged characters.
 - Procedural materials, hair particles and simulations cannot be stored in a VRM. Bake them first.
 - Eyes painted on a curved surface stay still.

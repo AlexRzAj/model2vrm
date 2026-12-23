@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 5, 0),
+    "version": (2, 5, 1),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -34,6 +34,10 @@ MARCA = "model2vrm 2.5"
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Es muy pesado (%d mil puntos) y Blender puede quedarse sin responder unos %d minutos. Lo que más pesa: %s. Redúcelo con el modificador Decimate": "It is very heavy (%d thousand vertices) and Blender may stop responding for about %d minutes. Heaviest parts: %s. Reduce it with the Decimate modifier",
+    "Su pose no sirve para crear el esqueleto: un lado del cuerpo no se parece al otro. Tiene que estar de pie, en T o en A, con los dos pies en el suelo": "Its pose cannot be used to create the skeleton: one side of the body does not match the other. It must stand in T-pose or A-pose, with both feet on the ground",
+    "Si igual quieres intentarlo, pulsa Crear esqueleto otra vez": "To try anyway, press Create skeleton again",
+    "%s (%d mil)": "%s (%d thousand)",
     "Opcionales": "Optional extras",
     "Apagado = el modelo sale tal como es": "Off = the model stays as it is",
     "Parpadeo y boca": "Blink and mouth",
@@ -4713,6 +4717,44 @@ def poner_pelo(c, a, L, H):
     return sum(len(t["nom"]) for t in R), False
 
 
+def dudas(L):
+    """antes de calcular: el modelo es muy pesado, o su pose no sirve para adivinar los huesos?"""
+    T = []
+    n = sum(len(o.data.vertices) for o in L)
+    if n > 250000:
+        g = sorted(L, key=lambda o: -len(o.data.vertices))[:3]
+        T.append(
+            traduce(
+                "Es muy pesado (%d mil puntos) y Blender puede quedarse sin responder unos %d minutos. Lo que más pesa: %s. Redúcelo con el modificador Decimate"
+            )
+            % (
+                n // 1000,
+                max(1, round(n * 1.6e-4 / 60)),
+                ", ".join(traduce("%s (%d mil)") % (o.name, len(o.data.vertices) // 1000) for o in g),
+            )
+        )
+    P = nube(L, tope=40000)[:40000]
+    g = orientar(P)
+    P = P @ giro_eje("z", math.degrees(g)).T
+    z0, H = P[:, 2].min(), np.ptp(P[:, 2])
+    b = P[(P[:, 2] > z0 + 0.03 * H) & (P[:, 2] < z0 + 0.15 * H)][:, 0]
+    a, d = np.percentile(b, [2, 98]) if len(b) > 9 else (0, H)
+    rg = np.random.default_rng(2)
+    A, B = P[rg.choice(len(P), 1200)], P[rg.choice(len(P), 8000)]
+    e = min(
+        np.mean([np.sqrt(((B - x) ** 2).sum(1).min()) for x in A * [-1, 1, 1] + [2 * m, 0, 0]])
+        for m in ((a + d) / 2, np.median(P[:, 0]))
+    )
+    print("POSE pies %.3f asimetria %.4f" % ((d - a) / H, e / H))
+    if (d - a) < 0.07 * H or e > 0.013 * H:
+        T.append(
+            traduce(
+                "Su pose no sirve para crear el esqueleto: un lado del cuerpo no se parece al otro. Tiene que estar de pie, en T o en A, con los dos pies en el suelo"
+            )
+        )
+    return T
+
+
 def crear_esqueleto(c, L, nombre):
     if c.object and c.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -6811,6 +6853,16 @@ class VU_OT_esqueleto(bpy.types.Operator):
         if not L:
             self.report({"ERROR"}, traduce("No hay mallas sin esqueleto a la vista"))
             return {"CANCELLED"}
+        firma = "%d %d" % (len(L), sum(len(o.data.vertices) for o in L))
+        if c.scene.get("vrm_insiste") != firma:  # primero avisa; si se pulsa otra vez, lo intenta
+            T = dudas(L)
+            if T:
+                c.scene["vrm_insiste"] = firma
+                s.informe = "\n".join(
+                    ["! " + t for t in T] + [traduce("Si igual quieres intentarlo, pulsa Crear esqueleto otra vez")]
+                )
+                self.report({"WARNING"}, T[-1])
+                return {"CANCELLED"}
         if c.window:
             c.window.cursor_set("WAIT")
         try:

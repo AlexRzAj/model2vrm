@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.1
+
+- **Create skeleton** now warns before starting if the model is too heavy or its pose cannot be used, instead of freezing Blender.
+
 ## 2.5.0
 
 - New **Optional extras** section. Everything is off by default: the model stays as it is unless you ask.
