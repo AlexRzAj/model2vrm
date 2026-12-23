@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.0
+
+- Exports VRM 1.0 as well as VRM 0.x, or both at once.
+
 ## 2.2.0 - first public beta
 
 - Interface in English and Spanish.

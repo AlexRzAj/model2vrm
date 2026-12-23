@@ -5,7 +5,7 @@
 # Model2VRM
 
 A free Blender add-on that turns a humanoid 3D model into a VRM avatar for VSeeFace and other VTuber apps.
-If the model has no bones, it builds them. No Unity and no internet needed.
+If the model has no bones, it builds them. No Unity, no UniVRM and no internet needed.
 
 > **Beta.** It works on many different models, but not on every one. Always check the result, and please [report](../../issues) the models that fail.
 
@@ -17,7 +17,7 @@ If the model has no bones, it builds them. No Unity and no internet needed.
 - **Bones:** recognizes Mixamo, Rigify, VRoid, Unreal, 3ds Max Biped and unnamed rigs. If there are none, it creates the skeleton and the weights.
 - **Face:** moves the eyelids and lips your model already has, or uses its shape keys and face sheets.
 - **Physics:** hair, skirts, ribbons and capes, with body collisions.
-- **Export:** T-pose, toon shading, outline, thumbnail and model info, all in one VRM 0.x file.
+- **Export:** T-pose, toon shading, outline, thumbnail and model info, as VRM 0.x, VRM 1.0 or both at once.
 - **Your file is safe:** the export works on a temporary copy.
 
 ![Expressions exported from the model's own shape keys](docs/expressions.png)
@@ -39,11 +39,17 @@ You need Blender 4.2 or newer.
 | 2 | **Create skeleton** | Only shows up when the model has no bones. |
 | 3 | **Expressions > Create blink and mouth** | Only if your model has no expressions yet. |
 | 4 | **2. Check** | Lists what will be exported and any problems. |
-| 5 | **3. Export VRM** | Saves the `.vrm`. |
+| 5 | **3. Export VRM** | Saves the `.vrm`. Pick the version in **Format**, right below. |
 
 If your model already has bones, press **1. Detect** instead of step 2.
 
 **For the best result** the character should stand up, face forward (Front view) and keep the arms away from the body, in T-pose or A-pose.
+
+### Which format should I pick?
+
+- **VRM 0.x** (default): VSeeFace only opens this one, and almost every other app reads it too.
+- **VRM 1.0**: the newer standard, for apps such as Warudo and VNyan.
+- **Both**: saves `name.vrm` (0.x) and `name_vrm1.vrm` (1.0).
 
 ## How it decides
 
@@ -53,14 +59,13 @@ Painted eyes and mouths are left alone. To try adding new ones, turn on **Add ey
 
 ## Known limits
 
-- Exports VRM 0.x only, not VRM 1.0.
 - Skeletons it creates have no finger bones.
 - Models that already have bones do not get new hair or skirt bones. You can still mark existing ones as physics.
 - Humanoids only: no four-legged characters.
 - Procedural materials, hair particles and simulations cannot be stored in a VRM. Bake them first.
 - Eyes painted on a curved surface stay still.
 
-If you need VRM 1.0, VRM import or full manual control, use the excellent [VRM Add-on for Blender](https://github.com/saturday06/VRM-Addon-for-Blender).
+If you need to import VRM files or full manual control, use the excellent [VRM Add-on for Blender](https://github.com/saturday06/VRM-Addon-for-Blender).
 
 ## Respect the artists
 

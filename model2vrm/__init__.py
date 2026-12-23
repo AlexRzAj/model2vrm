@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 ReeseTart
 #
-# Model2VRM: turns almost any humanoid model into a VRM 0.x avatar, inside Blender.
+# Model2VRM: turns almost any humanoid model into a VRM avatar (0.x or 1.0), inside Blender.
 # Made by ReeseTart together with Claude (AI). See README.md.
 #
 # Why a single file: the export runs this same file in a second, hidden Blender
@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 2, 0),
+    "version": (2, 3, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,11 +29,17 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.2"
+MARCA = "model2vrm 2.3"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Formato": "Format",
+    "VSeeFace solo abre VRM 0.x. Warudo y VNyan abren los dos": "VSeeFace only opens VRM 0.x. Warudo and VNyan open both",
+    "Para VSeeFace y casi todos los programas": "For VSeeFace and almost every app",
+    "Para Warudo, VNyan y otros programas nuevos. VSeeFace no lo abre": "For Warudo, VNyan and other newer apps. VSeeFace cannot open it",
+    "Los dos": "Both",
+    "Guarda dos archivos: nombre.vrm y nombre_vrm1.vrm": "Saves two files: name.vrm and name_vrm1.vrm",
     "nada": "nothing",
     "Hay pesos en huesos que no deforman, los ignoro: ": "Some weights are on non-deforming bones, ignoring them: ",
     "Los nombres de los huesos no dicen qué son: los reconocí por su posición. Revisa la lista": "The bone names say nothing useful, so I matched them by position. Check the list",
@@ -1327,6 +1333,166 @@ def malla_datos(o, modo, pesos_de, respetar):
     )
 
 
+# =============================== VRM 1.0 ===============================
+PRE1 = {
+    "a": "aa",
+    "i": "ih",
+    "u": "ou",
+    "e": "ee",
+    "o": "oh",
+    "blink": "blink",
+    "blink_l": "blinkLeft",
+    "blink_r": "blinkRight",
+    "joy": "happy",
+    "angry": "angry",
+    "sorrow": "sad",
+    "fun": "relaxed",
+    "lookleft": "lookLeft",
+    "lookright": "lookRight",
+    "lookup": "lookUp",
+    "lookdown": "lookDown",
+    "neutral": "neutral",
+}
+SORPRESA = "surprised surprise sorpresa sorprendido fclallsurprised".split()
+
+
+def lineal(c):
+    return [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c[:3]]
+
+
+def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, nodos):
+    """escribe los mismos datos con las extensiones de VRM 1.0.   nodos: nodo de cada malla"""
+    PULGAR = {"ThumbProximal": "ThumbMetacarpal", "ThumbIntermediate": "ThumbProximal"}
+    hueso = lambda h: next((h.replace(a, b) for a, b in PULGAR.items() if h.endswith(a)), h)
+    # expresiones
+    pre, otras = {}, {}
+    for e in E:
+        x = dict(isBinary=e["isBinary"])
+        if e["binds"]:
+            x["morphTargetBinds"] = [dict(node=nodos[b["mesh"]], index=b["index"], weight=b["weight"] / 100) for b in e["binds"]]
+        if e["materialValues"]:  # la hoja de caras: VRM 0 mide la V desde abajo y VRM 1 desde arriba
+            x["textureTransformBinds"] = []
+            for m in e["materialValues"]:
+                sx, sy, ox, oy = (float(v) for v in m["targetValue"])
+                x["textureTransformBinds"].append(dict(material=mi[m["materialName"]], scale=[sx, sy], offset=[ox, 1 - sy - oy]))
+        if len(x) == 1:
+            continue
+        n = PRE1.get(e["presetName"]) or ("surprised" if nk(e["name"]) in SORPRESA else None)
+        if n and n not in pre:
+            pre[n] = x
+        else:
+            n = e["name"]
+            while n in otras or n in PRE1.values() or n == "surprised":
+                n += "_"
+            otras[n] = x
+    rango = dict(inputMaxValue=90, outputScale=10 if ojos else 1)
+    permiso = dict(OnlyAuthor="onlyAuthor", ExplicitlyLicensedPerson="onlySeparatelyLicensedPerson", Everyone="everyone")
+    m1 = dict(
+        name=meta["title"],
+        version=meta["version"],
+        authors=[meta["author"]],
+        contactInformation=meta["contactInformation"],
+        licenseUrl="https://vrm.dev/licenses/1.0/",
+        avatarPermission=permiso[meta["allowedUserName"]],
+        allowExcessivelyViolentUsage=False,
+        allowExcessivelySexualUsage=False,
+        commercialUsage="personalProfit" if meta["commercialUssageName"] == "Allow" else "personalNonProfit",
+        allowPoliticalOrReligiousUsage=False,
+        allowAntisocialOrHateUsage=False,
+        creditNotation="required",
+        allowRedistribution=False,
+        modification="prohibited",
+    )
+    if meta["reference"]:
+        m1["references"] = [meta["reference"]]
+    if "texture" in meta:
+        m1["thumbnailImage"] = j["textures"][meta["texture"]]["source"]
+    ex = {
+        "VRMC_vrm": dict(
+            specVersion="1.0",
+            meta={k: v for k, v in m1.items() if v != ""},
+            humanoid=dict(humanBones={hueso(h): dict(node=ni[n]) for h, n in H.items()}),
+            firstPerson=dict(meshAnnotations=[dict(node=n, type="auto") for n in nodos]),
+            lookAt=dict(
+                offsetFromHeadBone=[0, 0.06, 0],
+                type="bone" if ojos else "expression",
+                rangeMapHorizontalInner=rango,
+                rangeMapHorizontalOuter=rango,
+                rangeMapVerticalDown=rango,
+                rangeMapVerticalUp=rango,
+            ),
+            expressions={k: v for k, v in (("preset", pre), ("custom", otras)) if v},
+        )
+    }
+    # fisica: una cadena por rama, y ningun hueso en dos cadenas
+    hijos = {n: [c for c in orden if par[c] == n] for n in orden}
+    punta = {q["name"][:-6]: i for i, q in enumerate(j["nodes"]) if q["name"].endswith("_punta")}
+    nombre = {v: k for k, v in ni.items()}
+    CH, GRU, SP, vistos = [], [], [], set()
+    for c in cho:
+        g = []
+        for b in c["colliders"]:
+            o = b["offset"]
+            g.append(len(CH))
+            CH.append(dict(node=c["node"], shape=dict(sphere=dict(offset=[o["x"], o["y"], -o["z"]], radius=b["radius"]))))
+        GRU.append(dict(colliders=g))
+    for b in BG:
+        aj = dict(
+            hitRadius=b["hitRadius"],
+            stiffness=b["stiffiness"],
+            gravityPower=b["gravityPower"],
+            gravityDir=[0, -1, 0],
+            dragForce=b["dragForce"],
+        )
+        cola = [nombre[b["bones"][0]]]
+        while cola:
+            n = cola.pop(0)
+            if n in vistos:
+                continue
+            ca = []
+            while n and n not in vistos:
+                vistos.add(n)
+                ca.append(ni[n])
+                fin = n
+                n, *ramas = hijos[n] or [None]
+                cola += ramas
+            if fin in punta:
+                ca.append(punta[fin])
+            if len(ca) > 1:
+                q = dict(name="%s_%s" % (b["comment"], nombre[ca[0]]), joints=[dict(node=x, **aj) for x in ca])
+                if GRU:
+                    q["colliderGroups"] = list(range(len(GRU)))
+                SP.append(q)
+    if SP:
+        ex["VRMC_springBone"] = dict(specVersion="1.0", springs=SP)
+        if CH:
+            ex["VRMC_springBone"].update(colliders=CH, colliderGroups=GRU)
+    # materiales: los mismos valores, con las formulas nuevas de MToon
+    for g, p in zip(j["materials"], props):
+        f, v, t = p["floatProperties"], p["vectorProperties"], p["textureProperties"].get("_ShadeTexture")
+        lo, hi = f["_ShadeShift"], 1 + (f["_ShadeShift"] - 1) * f["_ShadeToony"]
+        m = dict(
+            specVersion="1.0",
+            transparentWithZWrite=False,
+            renderQueueOffsetNumber=0,
+            shadeColorFactor=lineal(v["_ShadeColor"]),
+            shadingShiftFactor=-(lo + hi) / 2,
+            shadingToonyFactor=min(1, max(0, (2 - (hi - lo)) / 2)),
+            giEqualizationFactor=1 - f["_IndirectLightIntensity"],
+            parametricRimColorFactor=[0, 0, 0],
+            rimLightingMixFactor=0,
+            outlineWidthMode="worldCoordinates" if f["_OutlineWidthMode"] else "none",
+            outlineWidthFactor=f["_OutlineWidth"] / 100,
+            outlineColorFactor=lineal(v["_OutlineColor"]),
+            outlineLightingMixFactor=0,
+        )
+        if t is not None:
+            m["shadeMultiplyTexture"] = dict(index=t)
+        g["extensions"]["VRMC_materials_mtoon"] = m
+    j["extensions"] = ex
+    j["extensionsUsed"] = ["KHR_materials_unlit", "VRMC_materials_mtoon", *ex]
+
+
 def construir(arm, S, salida):
     sc = bpy.context.scene
     if bpy.context.object and bpy.context.object.mode != "OBJECT":
@@ -1634,7 +1800,11 @@ def construir(arm, S, salida):
     cx = P[H["hips"]]
     org = np.array([cx[0], cx[1], zmin])
     fz = lambda v: (np.asarray(v) - org) * esc
-    gl = lambda v: np.stack([-v[..., 0], v[..., 2], v[..., 1]], -1)  # VRM 0: Y arriba, mira a -Z
+    uno = S.get("formato") == "1"
+    if uno:
+        gl = lambda v: np.stack([v[..., 0], v[..., 2], -v[..., 1]], -1)  # VRM 1: Y arriba, mira a +Z
+    else:
+        gl = lambda v: np.stack([-v[..., 0], v[..., 2], v[..., 1]], -1)  # VRM 0: Y arriba, mira a -Z
     # --- escribir
     BIN = bytearray()
     j = dict(
@@ -2047,38 +2217,41 @@ def construir(arm, S, salida):
         meta.pop("texture")
     ojos = "leftEye" in H and "rightEye" in H
     cur = dict(curve=[0, 0, 0, 1, 1, 1, 1, 0], xRange=90, yRange=10 if ojos else 1)
-    j["extensions"] = {
-        "VRM": dict(
-            exporterVersion=MARCA,
-            specVersion="0.0",
-            meta=meta,
-            humanoid=dict(
-                humanBones=[dict(bone=h, node=ni[n], useDefaultValues=True) for h, n in H.items()],
-                armStretch=0.05,
-                legStretch=0.05,
-                upperArmTwist=0.5,
-                lowerArmTwist=0.5,
-                upperLegTwist=0.5,
-                lowerLegTwist=0.5,
-                feetSpacing=0,
-                hasTranslationDoF=False,
-            ),
-            firstPerson=dict(
-                firstPersonBone=ni[H["head"]],
-                firstPersonBoneOffset=dict(x=0, y=0.06, z=0),
-                meshAnnotations=[dict(mesh=i, firstPersonFlag="Auto") for i in range(len(j["meshes"]))],
-                lookAtTypeName="Bone" if ojos else "BlendShape",
-                lookAtHorizontalInner=cur,
-                lookAtHorizontalOuter=cur,
-                lookAtVerticalDown=cur,
-                lookAtVerticalUp=cur,
-            ),
-            blendShapeMaster=dict(blendShapeGroups=E),
-            secondaryAnimation=dict(boneGroups=BG, colliderGroups=cho),
-            materialProperties=props,
-        )
-    }
-    j["extensionsUsed"] = ["KHR_materials_unlit", "VRM"]
+    if uno:
+        extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:])
+    else:
+        j["extensions"] = {
+            "VRM": dict(
+                exporterVersion=MARCA,
+                specVersion="0.0",
+                meta=meta,
+                humanoid=dict(
+                    humanBones=[dict(bone=h, node=ni[n], useDefaultValues=True) for h, n in H.items()],
+                    armStretch=0.05,
+                    legStretch=0.05,
+                    upperArmTwist=0.5,
+                    lowerArmTwist=0.5,
+                    upperLegTwist=0.5,
+                    lowerLegTwist=0.5,
+                    feetSpacing=0,
+                    hasTranslationDoF=False,
+                ),
+                firstPerson=dict(
+                    firstPersonBone=ni[H["head"]],
+                    firstPersonBoneOffset=dict(x=0, y=0.06, z=0),
+                    meshAnnotations=[dict(mesh=i, firstPersonFlag="Auto") for i in range(len(j["meshes"]))],
+                    lookAtTypeName="Bone" if ojos else "BlendShape",
+                    lookAtHorizontalInner=cur,
+                    lookAtHorizontalOuter=cur,
+                    lookAtVerticalDown=cur,
+                    lookAtVerticalUp=cur,
+                ),
+                blendShapeMaster=dict(blendShapeGroups=E),
+                secondaryAnimation=dict(boneGroups=BG, colliderGroups=cho),
+                materialProperties=props,
+            )
+        }
+        j["extensionsUsed"] = ["KHR_materials_unlit", "VRM"]
     for k in ("images", "textures"):
         if not j[k]:
             j.pop(k)
@@ -5634,6 +5807,15 @@ class VU_ajustes(bpy.types.PropertyGroup):
         default=False,
         description="Actívalo si usas shape keys para dar forma al cuerpo",
     )
+    formato: EnumProperty(
+        name="Formato",
+        description="VSeeFace solo abre VRM 0.x. Warudo y VNyan abren los dos",
+        items=[
+            ("0", "VRM 0.x", "Para VSeeFace y casi todos los programas"),
+            ("1", "VRM 1.0", "Para Warudo, VNyan y otros programas nuevos. VSeeFace no lo abre"),
+            ("AMBOS", "Los dos", "Guarda dos archivos: nombre.vrm y nombre_vrm1.vrm"),
+        ],
+    )
     estilo: EnumProperty(name="Estilo", items=[("TOON", "Toon", "Sombra dura"), ("PLANO", "Plano", "Sin sombra")])
     sombra: FloatVectorProperty(name="Sombra", subtype="COLOR_GAMMA", default=(0.82, 0.74, 0.86), min=0, max=1)
     contorno: FloatProperty(name="Contorno (mm)", default=0, min=0, max=10)
@@ -6189,7 +6371,7 @@ def _menu_dae(self, c):
     self.layout.operator("vrm_uni.dae", text=traduce("Modelo para VRM (.dae .obj .fbx .glb)"))
 
 
-def lanzar(c, salida):
+def lanzar(c, salida, formato):
     s = c.scene.vrm_uni
     if s.mio and s.autor:
         mi_nombre(s.autor)
@@ -6204,7 +6386,7 @@ def lanzar(c, salida):
     try:
         cop, yo, aj = (os.path.join(d, x) for x in ("copia.blend", "exportar.py", "ajustes.json"))
         open(yo, "w", encoding="utf-8").write(txt)
-        json.dump(dict(ajustes(s), idioma=IDIOMA[0], arm=s.arm.name, escena=c.scene.name), open(aj, "w", encoding="utf-8"))
+        json.dump(dict(ajustes(s), formato=formato, idioma=IDIOMA[0], arm=s.arm.name, escena=c.scene.name), open(aj, "w", encoding="utf-8"))
         if c.object and c.object.mode != "OBJECT":
             c.object.update_from_editmode()
         bpy.ops.wm.save_as_mainfile(filepath=cop, copy=True, relative_remap=True, compress=False)
@@ -6251,7 +6433,11 @@ class VU_OT_exportar(bpy.types.Operator, ExportHelper):
         if c.window:
             c.window.cursor_set("WAIT")
         try:
-            t, av = lanzar(c, bpy.path.abspath(self.filepath))
+            ruta = bpy.path.abspath(self.filepath)
+            t, av = lanzar(c, ruta, "1" if s.formato == "1" else "0")
+            if s.formato == "AMBOS":
+                lanzar(c, os.path.splitext(ruta)[0] + "_vrm1.vrm", "1")
+                t += " (VRM 0.x + 1.0)"
         except Aviso as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
@@ -6280,6 +6466,7 @@ class VU_PT_panel(bpy.types.Panel):
         q.operator("vrm_uni.detectar", icon="VIEWZOOM", text=traduce("1. Detectar"))
         q.operator("vrm_uni.revisar", icon="CHECKMARK", text=traduce("2. Revisar"))
         q.operator("vrm_uni.exportar", icon="EXPORT", text=traduce("3. Exportar VRM"))
+        l.prop(s, "formato")
         if s.informe:
             b = l.box().column(align=True)
             ancho = max(24, int(c.region.width / 7.5))
