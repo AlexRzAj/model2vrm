@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 6, 0),
+    "version": (2, 6, 1),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -3251,8 +3251,12 @@ def adivinar_huesos(P, ojos=(), V=None, Z=None):
             if enA:
                 z = li if x < u[0] * s - 1e-9 and li > u[2] else u[2]  # brazos en A: la articulacion sube por la linea del brazo
             if enA and x > 0.115 * H:  # el pecho o la ropa engordan el torso: ningun hombro queda tan afuera
-                x = 0.106 * H
-                li = c[2] + (x * s - c[0]) * v[2] / v[0]
+                # entra por la linea del brazo hasta que mide lo normal: del hombro a la muneca, 28% de la altura
+                li = lambda x: c[2] + (x * s - c[0]) * v[2] / v[0]
+                x = min(
+                    np.linspace(0.066, 0.106, 41) * H, key=lambda x: abs(np.linalg.norm(m_ - [x * s, u[1], li(x)]) - 0.283 * H)
+                )
+                li = li(x)
                 arr = P[(np.abs(P[:, 0] * s - x) < 0.01 * H) & (P[:, 2] < li + 0.06 * H)][:, 2]
                 z = min(li, arr.max() - 0.024 * H) if len(arr) else li
             print("HOMBRO", l, "x %.3f->%.3f z %.3f->%.3f torso %.3f" % (u[0] * s, x, u[2], z, an))

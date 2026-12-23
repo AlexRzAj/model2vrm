@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.1
+
+- A-pose models with wide clothes: the arm now turns from inside the shoulder, so a lowered arm hangs in one line instead of looking broken.
+
 ## 2.6.0
 
 Better results when creating the skeleton of models with many layers of clothes.
