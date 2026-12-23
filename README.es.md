@@ -1,0 +1,76 @@
+![Model2VRM: de modelo 3D a avatar VRM](docs/banner.png)
+
+[English](README.md) · **Español**
+
+# Model2VRM
+
+Un add-on gratis para Blender que convierte un modelo 3D humanoide en un avatar VRM para VSeeFace y otras apps de VTuber.
+Si el modelo no trae huesos, se los arma. No necesitas Unity ni internet.
+
+> **Beta.** Funciona con modelos muy distintos, pero no con todos. Revisa siempre el resultado y [reporta](../../issues) los modelos que fallen, por favor.
+
+![Demo: una malla sin huesos recibe esqueleto, cara y empieza a bailar](docs/demo-es.gif)
+
+## Qué hace
+
+- **Abre** `.blend`, `.fbx`, `.obj`, `.dae` y `.glb`, y busca cerca las texturas perdidas.
+- **Huesos:** reconoce Mixamo, Rigify, VRoid, Unreal, 3ds Max Biped y rigs sin nombres. Si no hay, crea el esqueleto y los pesos.
+- **Cara:** mueve los párpados y labios que tu modelo ya tiene, o usa sus shape keys y hojas de caras.
+- **Física:** pelo, faldas, listones y capas, con colisiones con el cuerpo.
+- **Exporta:** pose en T, sombra toon, contorno, miniatura y ficha del modelo, todo en un archivo VRM 0.x.
+- **Tu archivo está a salvo:** la exportación trabaja sobre una copia temporal.
+
+![Expresiones exportadas desde las shape keys del modelo](docs/expressions.png)
+
+## Instalar
+
+Necesitas Blender 4.2 o más nuevo.
+
+1. Descarga `model2vrm-x.x.x.zip` desde [Releases](../../releases). No lo descomprimas.
+2. En Blender abre **Edit > Preferences > Get Extensions**.
+3. Abre el menú de la flechita de arriba a la derecha, elige **Install from Disk** y escoge el zip.
+4. En la vista 3D presiona **N** y abre la pestaña **VRM**. El último botón cambia entre inglés y español.
+
+## Usar
+
+| | Botón | Qué pasa |
+|---|---|---|
+| 1 | **Abrir modelo** | Carga el archivo. Sáltalo si tu modelo ya está abierto. |
+| 2 | **Crear esqueleto** | Solo aparece cuando el modelo no trae huesos. |
+| 3 | **Expresiones > Crear parpadeo y boca** | Solo si tu modelo aún no tiene expresiones. |
+| 4 | **2. Revisar** | Dice qué se va a exportar y qué problemas hay. |
+| 5 | **3. Exportar VRM** | Guarda el `.vrm`. |
+
+Si tu modelo ya trae huesos, pulsa **1. Detectar** en vez del paso 2.
+
+**Para que salga mejor,** el personaje debe estar de pie, mirando al frente (vista Front) y con los brazos separados del cuerpo, en T o en A.
+
+## Cómo decide
+
+![Diagrama de las decisiones del add-on](docs/how-it-decides-es.png)
+
+Los ojos y bocas pintados no se tocan. Si quieres probar con unos nuevos, prende **Inventar párpados si no tiene** o **Inventar boca si no tiene** en Expresiones, y revisa cómo quedan.
+
+## Límites conocidos
+
+- Solo exporta VRM 0.x, no VRM 1.0.
+- Los esqueletos que crea no tienen huesos en los dedos.
+- A los modelos que ya traen huesos no les agrega huesos nuevos de pelo o falda. Sí puedes marcar los que ya tengan como física.
+- Solo humanoides: nada de cuatro patas.
+- Los materiales procedurales, las partículas de pelo y las simulaciones no caben en un VRM. Hornéalos antes.
+- Los ojos pintados sobre una superficie curva se quedan fijos.
+
+Si necesitas VRM 1.0, importar VRM o control manual completo, usa el excelente [VRM Add-on for Blender](https://github.com/saturday06/VRM-Addon-for-Blender).
+
+## Respeta a los artistas
+
+Convierte solo modelos que hiciste tú o que tienes permiso de usar, y lee su licencia antes de usarlos en stream o compartir el resultado.
+
+## Cómo se hizo
+
+Model2VRM lo diseñó y probó [ReeseTart](https://vgen.co/ReeseTart), VTuber y estudiante de diseño de Ecuador. El código se escribió con Claude, una IA de Anthropic, y se refinó modelo por modelo.
+Alex, el personaje de las imágenes, es un personaje original de ReeseTart. Las imágenes de Alex no entran en la GPL: todos los derechos reservados.
+
+## Licencia
+
+Código: [GPL-3.0-or-later](LICENSE). Los avatares que exportes son tuyos; esta licencia no se aplica a ellos.
