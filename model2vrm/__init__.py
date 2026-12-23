@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 5, 1),
+    "version": (2, 6, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,7 +29,7 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.5"
+MARCA = "model2vrm 2.6"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
@@ -3169,11 +3169,13 @@ def adivinar_huesos(P, ojos=(), V=None, Z=None):
     largo = (
         [1, 1] if max(largo) > 1.25 * min(largo) else [np.mean(largo) / x for x in largo]
     )  # una mano cerrada no acorta el brazo
+    curva = {}
     for s, C, l, fa, mu in ((1, B[0], "left", largo[0], mun[0]), (-1, B[1], "right", largo[1], mun[1])):
         c = C[:, :3]
         k = max(3, len(c) // 12)
         suave = np.array([c[max(0, i - k) : i + k + 1].mean(0) for i in range(len(c))])
         suave[0] = c[:k].mean(0)
+        curva[l] = suave * [s, 1, 1]
         d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(suave, axis=0), axis=1))]
         en = lambda t: np.array([np.interp(t * d[-1] * fa, d, suave[:, i]) for i in range(3)])
         q = max(1, int(len(suave) * 0.2))
@@ -3248,8 +3250,26 @@ def adivinar_huesos(P, ojos=(), V=None, Z=None):
             z = max(u[2], min(li, u[2] + 0.03 * H))
             if enA:
                 z = li if x < u[0] * s - 1e-9 and li > u[2] else u[2]  # brazos en A: la articulacion sube por la linea del brazo
+            if enA and x > 0.115 * H:  # el pecho o la ropa engordan el torso: ningun hombro queda tan afuera
+                x = 0.106 * H
+                li = c[2] + (x * s - c[0]) * v[2] / v[0]
+                arr = P[(np.abs(P[:, 0] * s - x) < 0.01 * H) & (P[:, 2] < li + 0.06 * H)][:, 2]
+                z = min(li, arr.max() - 0.024 * H) if len(arr) else li
             print("HOMBRO", l, "x %.3f->%.3f z %.3f->%.3f torso %.3f" % (u[0] * s, x, u[2], z, an))
             J[l + "UpperArm"] = np.array([x * s, u[1], z])
+        PR_ = [
+            np.linalg.norm(J[l + "LowerArm"] - J[l + "UpperArm"])
+            / (np.linalg.norm(J[l + "LowerArm"] - J[l + "UpperArm"]) + np.linalg.norm(J[l + "Hand"] - J[l + "LowerArm"]))
+            for l in ("left", "right")
+        ]
+        if not 0.4 < np.mean(PR_) < 0.63:  # un puno o un guante no es el codo: a su proporcion, sobre el eje del brazo
+            print("CODO corregido %.2f" % np.mean(PR_))
+            for l in ("left", "right"):
+                q = curva[l]
+                a_ = np.linalg.norm(q - J[l + "UpperArm"], axis=1)
+                b_ = np.linalg.norm(q - J[l + "Hand"], axis=1)
+                en_ = np.linalg.norm(J[l + "Hand"] - J[l + "UpperArm"])
+                J[l + "LowerArm"] = q[int(np.argmin(np.abs(a_ / (a_ + b_) - 0.54) + 9 * (a_ + b_ > 1.25 * en_)))].copy()
     zs = (J["leftUpperArm"][2] + J["rightUpperArm"][2]) / 2
     # --- piernas: hasta donde hay aire entre las dos
     ent = None
@@ -3467,6 +3487,33 @@ def piezas(L):
     ev = u[E]
     ev = ev[ev[:, 0] != ev[:, 1]]
     r_ = unir(m, ev)
+    # dos piezas grandes que solo se rozan en uno o dos puntos (el abrigo y la camisa) no son la misma
+    par = np.unique(np.c_[u, cr], axis=0)
+    ta = np.bincount(np.unique(cr, return_inverse=True)[1].ravel())
+    ta = dict(zip(np.unique(cr).tolist(), ta.tolist()))
+    qui = {}
+    for k_, c in par.tolist():
+        qui.setdefault(k_, []).append(c)
+    roce = {}
+    for cs in qui.values():
+        for i, x in enumerate(cs):
+            for y in cs[:i]:
+                roce[(y, x)] = roce.get((y, x), 0) + 1
+    if any(n < 3 and min(ta[x], ta[y]) >= 100 for (x, y), n in roce.items()):
+        jefe = {c: c for c in ta}
+
+        def raiz(c):
+            while jefe[c] != c:
+                jefe[c] = jefe[jefe[c]]
+                c = jefe[c]
+            return c
+
+        for (x, y), n in roce.items():
+            if n >= 3 or min(ta[x], ta[y]) < 100:
+                jefe[raiz(x)] = raiz(y)
+        r_ = np.zeros(m, np.int64)
+        for k_, cs in qui.items():
+            r_[k_] = raiz(cs[0])
     pe = np.zeros(m)
     np.add.at(pe, u, PE)
     oj = np.zeros(m)
@@ -4040,6 +4087,20 @@ def pesar(L, a):
         eje(l, ("UpperLeg", "LowerLeg", "Foot"), 0.04, 0)
         for j, x in rig:
             wu[j] = x
+        i2, i3 = [next((i for i, x in enumerate(hu) if x == k and pelar(B[i].name)[0] == l), None) for k in ("LowerArm", "Hand")]
+        if i2 is not None and i3 is not None and Z["suelta_mano"][l]:
+            p_, t_ = seg[i3]
+            d3 = (t_ - p_) / max(np.linalg.norm(t_ - p_), 1e-9)
+            d2 = (p_ - seg[i2][0]) / max(np.linalg.norm(p_ - seg[i2][0]), 1e-9)
+            for c in np.unique(Z["isla"][wu[:, i2] > 0.3]):
+                j = np.flatnonzero(Z["isla"] == c)
+                if ((pu[j] - p_) @ d3).max() > 0.025 * H:
+                    continue
+                wu[j, i2] += wu[j, i3]  # mangas y punos que acaban en la muneca: no se doblan con la mano
+                wu[j, i3] = 0
+                if np.ptp(pu[j] @ d2) < 0.1 * H and wu[j, i2].mean() > 0.6:  # un puno es rigido, con todas sus capas
+                    wu[j] = 0
+                    wu[j, i2] = 1
         ix = {x: i for i, x in enumerate(hu) if pelar(B[i].name)[0] == l}
         for c in np.unique(Z["isla"]):  # zapatos y guantes que son piezas aparte: enteros con el pie y la mano
             j = np.flatnonzero(Z["isla"] == c)
@@ -4086,6 +4147,31 @@ def pesar(L, a):
                     wu[np.ix_(j, bz)] = 0
                     q = wu[np.ix_(j, tor)] + 1e-6
                     wu[np.ix_(j, tor)] += q / q.sum(1, keepdims=True) * x[:, None]
+    for l in ("left", "right"):  # manga suelta (con el brazo por dentro): no tiene por que estirarse hasta el torso
+        bz = [i for i, x in enumerate(hu) if x in ("UpperArm", "LowerArm", "Hand") and pelar(B[i].name)[0] == l]
+        ua = [i for i in bz if hu[i] == "UpperArm"]
+        if not ua:
+            continue
+        IS = [
+            j
+            for j in (np.flatnonzero(Z["isla"] == c) for c in np.unique(Z["isla"]))
+            if len(j) > 30 and wu[np.ix_(j, ua)].max() > 0.5
+        ]
+        for j in IS:
+            x = wu[np.ix_(j, bz)].sum(1)
+            if x.mean() < 0.85 or x.min() > 0.999 or wu[np.ix_(j, ua)].sum(1).mean() < 0.15:
+                continue
+            if any(
+                k is not j
+                and wu[np.ix_(k, bz)].sum(1).mean() < 0.85
+                and wu[k].sum(1).any()
+                and (wu[np.ix_(k, ua)].sum(1) > 0.8).sum() > 20
+                for k in IS
+            ):
+                print("MANGA suelta", l, len(j))
+                ot = [i for i in range(len(B)) if i not in bz]
+                wu[np.ix_(j, ot)] = 0
+                wu[j, ua[0]] += 1 - x
     br = [i for i, x in enumerate(hu) if x in ("UpperArm", "LowerArm", "Hand")]
     if tor and br:  # cuellos de camisa, capuchas y bufandas: cruzan de lado a lado y no llegan al brazo
         lim = min(abs(seg[i][0][0] - mx_) + 0.4 * abs(seg[i][1][0] - seg[i][0][0]) for i in br if hu[i] == "UpperArm")
@@ -4179,6 +4265,13 @@ def pesar(L, a):
     if tor and ca is not None and "neck" in hu:  # el cuello de la ropa se queda con el torso: no se inclina con la cabeza
         cu_ = hu.index("neck")
         zc_, zn_ = seg[ca][0][2], seg[cu_][0][2]
+        k_ = np.clip((zn_ - 0.005 * H - pu[:, 2]) / (0.03 * H), 0, 1)  # el pecho no gira con el cuello
+        for c in np.unique(Z["isla"]):
+            j = np.flatnonzero(Z["isla"] == c)
+            if wu[j, ca].mean() < 0.5 and wu[np.ix_(j, tor)].sum(1).max() > 0.3:
+                e_ = wu[j][:, [ca, cu_]] * k_[j][:, None]
+                wu[np.ix_(j, [ca, cu_])] -= e_
+                wu[j, tor[-1]] += e_.sum(1)
         GR_ = {}
         for t_, k_ in zip(tri, tmat):
             GR_.setdefault(k_, []).append(t_)
@@ -4229,6 +4322,23 @@ def pesar(L, a):
         jun_ = {k: np.array(v) for k, v in jun_.items() if len(v) > 1}
         for c in np.unique(Z["isla"]):
             j = np.flatnonzero(Z["isla"] == c)
+            for l, fue in (("left", pu[j, 0].min() > mx_ - 0.01 * H), ("right", pu[j, 0].max() < mx_ + 0.01 * H)):
+                if fue and len(j) > 7:  # correas de un muslo: la otra pierna no las toca
+                    for i in [i for i in pr if pelar(B[i].name)[0] not in ("", l)]:
+                        k = next((k for k in pr if hu[k] == hu[i] and pelar(B[k].name)[0] == l), None)
+                        if k is not None:
+                            wu[j, k] += wu[j, i]
+                            wu[j, i] = 0
+            if pu[j, 2].min() > zm - 0.01 * H and wu[np.ix_(j, pr)].max() > 0:  # bolsos y cinturones: todo por encima del muslo
+                wu[j, ic] += wu[np.ix_(j, pr)].sum(1)
+                wu[np.ix_(j, pr)] = 0
+                if (
+                    np.ptp(pu[j, 2]) < 0.09 * H
+                    and pu[j, 0].min() < mx_ - 0.05 * H
+                    and pu[j, 0].max() > mx_ + 0.05 * H
+                    and np.ptp(pu[j, 1]) > 0.08 * H
+                ):
+                    wu[j] = wu[j].mean(0)
             if pu[j, 2].min() > zr + 0.55 * (zm - zr) and pu[j, 0].min() < mx_ - 0.03 * H and pu[j, 0].max() > mx_ + 0.03 * H:
                 # si por abajo esta cosida a las piernas es la piel de la cadera, no una camisa
                 q = np.concatenate([k_ for k_ in jun_.values() if c in Z["isla"][k_] and len(set(Z["isla"][k_])) > 1] or [[]])
@@ -4395,7 +4505,7 @@ def pesar(L, a):
                 C = [
                     (np.linalg.norm(sg(v[0])[0] - t["linea"][0]), k)
                     for k, v in cad.items()
-                    if not k.startswith(("Falda", "Capa"))
+                    if not k.startswith(("Falda", "Capa")) and (t["tipo"] != "Pelo" or k.startswith("Pelo"))
                 ]
                 if not C or min(C)[0] > 0.08 * H:
                     continue
@@ -4414,6 +4524,8 @@ def pesar(L, a):
                     wu[j[q], ip(b[c])] += ((1 - k0) * (1 - f))[q]
                     if c + 1 < n:
                         wu[j[q], ip(b[c + 1])] += ((1 - k0) * f)[q]
+    if tor:
+        vestir(Z, wu, tri, arbol, vec, suel, hu, tor)
     junto = {}  # bordes de piezas distintas que se tocan: mismos pesos, quedan cosidos
     for i, k in enumerate(np.c_[np.rint(pu / (0.0004 * H)), Z["lado"]].astype(int).tolist()):
         junto.setdefault(tuple(k), []).append(i)
@@ -4426,6 +4538,37 @@ def pesar(L, a):
     Z["tapado"] &= (
         ~Z["pelo"] & (wu[:, ex_].sum(1) > 0.5) & (brz | (pu[:, 2] < (min(zp_) if zp_ else 9e9) - 0.03 * H))
     )  # solo se esconde piel de brazos y piernas, nunca pelo ni ropa que cuelga
+    toca = {}
+    for t, x in enumerate(tri.tolist()):
+        for k in x:
+            if Z["tapado"][k]:
+                toca.setdefault(k, []).append(t)
+    for c in np.unique(Z["isla"][Z["tapado"]]):  # punos, correas y hebillas no son piel: no se esconden
+        j = np.flatnonzero(Z["isla"] == c)
+        if np.linalg.norm(np.ptp(pu[j], axis=0)) < 0.13 * H:
+            Z["tapado"][j] = False
+            continue
+        x = j[Z["tapado"][j]]
+        x = x[:: max(1, len(x) // 80)]
+        deb = 0
+        for v in x.tolist():  # si debajo hay otra cosa que mira hacia afuera, esto es tela y se queda entera
+            n_ = sum(
+                (np.cross(pu[tri[t][1]] - pu[tri[t][0]], pu[tri[t][2]] - pu[tri[t][0]]) for t in toca.get(v, ())), np.zeros(3)
+            )
+            d_ = Vector(-n_).normalized()
+            o_ = Vector(pu[v]) + d_ * 0.0003 * H
+            for _ in range(4):
+                c_, _n, i_, _d = arbol.ray_cast(o_, d_, 0.03 * H)
+                if c_ is None:
+                    break
+                if Z["isla"][tri[i_][0]] != c:
+                    f_ = np.cross(pu[tri[i_][1]] - pu[tri[i_][0]], pu[tri[i_][2]] - pu[tri[i_][0]])
+                    deb += float(f_ @ n_) > 0
+                    break
+                o_ = c_ + d_ * 0.0004 * H
+        if deb > 0.35 * len(x):
+            print("TELA no se esconde", int(c), len(j), "%.2f" % (deb / len(x)))
+            Z["tapado"][j] = False
     w = wu[u]
     for (i0, i1), o in zip(D, L):
         x = w[i0:i1].copy()
@@ -4455,6 +4598,123 @@ def pesar(L, a):
             o.matrix_world = mw
 
 
+def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
+    """lo que va junto se mueve junto: la piel del torso con la ropa que la tapa, y los adornos con la capa que los lleva"""
+    from mathutils import Vector
+    from mathutils.kdtree import KDTree
+
+    pu, H, m, isla = Z["pu"], Z["H"], Z["m"], Z["isla"]
+    IS = [np.flatnonzero(isla == c) for c in np.unique(isla)]
+    N_ = np.cross(pu[tri[:, 1]] - pu[tri[:, 0]], pu[tri[:, 2]] - pu[tri[:, 0]])
+    N_ /= np.maximum(np.linalg.norm(N_, axis=1, keepdims=True), 1e-12)
+    nv = np.zeros((m, 3))
+    for k in range(3):
+        np.add.at(nv, tri[:, k], N_)
+    nv /= np.maximum(np.linalg.norm(nv, axis=1, keepdims=True), 1e-12)
+    chica = np.zeros(m, bool)
+    for j in IS:
+        chica[j] = np.linalg.norm(np.ptp(pu[j], axis=0)) < 0.11 * H
+    ua = [i for i, x in enumerate(hu) if x == "UpperArm"]
+    cab = [i for i, x in enumerate(hu) if x in ("neck", "head")]
+    no = Z["pelo"] | suel | chica
+    q = np.flatnonzero(~no & (wu[:, tor + ua].sum(1) > 0.4) & (wu[:, cab].sum(1) < 0.6))
+    enc = {}
+    doble = {}
+    for v in q.tolist():
+        d = Vector(-nv[v])  # tela con forro: las dos caras van iguales
+        c, _n, i, _d = arbol.ray_cast(Vector(pu[v]) + d * 0.0003 * H, d, 0.008 * H)
+        if c is not None and not (set(tri[i].tolist()) & vec.get(v, {v})) and not no[tri[i]].any() and N_[i] @ nv[v] < -0.3:
+            g = 1 / (np.linalg.norm(pu[tri[i]] - np.array(c), axis=1) + 1e-4 * H)
+            doble[v] = (tri[i], g / g.sum())
+        d = Vector(nv[v])
+        o = Vector(pu[v]) + d * 0.0003 * H
+        mio = vec.get(v, {v})
+        for _ in range(4):
+            c, _n, i, _d = arbol.ray_cast(o, d, 0.022 * H)
+            if c is None or (c - Vector(pu[v])).length > 0.022 * H:
+                break
+            t = tri[i]
+            if not (set(t.tolist()) & mio) and not no[t].any() and float(N_[i] @ nv[v]) > 0.3:
+                g = 1 / (np.linalg.norm(pu[t] - np.array(c), axis=1) + 1e-4 * H)
+                enc[v] = (t, g / g.sum())
+                break
+            o = c + d * 0.0004 * H
+    for _ in range(6 if doble else 0):
+        x = {v: 0.5 * wu[v] + 0.5 * (wu[t] * g[:, None]).sum(0) for v, (t, g) in doble.items()}
+        for v, y in x.items():
+            wu[v] = y
+    if enc:
+        for _ in range(4):  # varias capas: el movimiento baja de la de afuera a la de adentro
+            x = {v: (wu[t] * g[:, None]).sum(0) for v, (t, g) in enc.items()}
+            for v, y in x.items():
+                wu[v] = y
+        den = np.zeros(m, bool)
+        den[list(enc)] = True
+        ani = den.copy()
+        for _ in range(3):
+            for v in np.flatnonzero(ani).tolist():
+                ani[list(vec.get(v, ()))] = True
+        bor = [v for v in np.flatnonzero(ani & ~den & ~no).tolist() if vec.get(v)]
+        for _ in range(3):  # donde acaba la ropa el cambio es gradual
+            x = [0.5 * wu[v] + 0.5 * wu[list(vec[v])].mean(0) for v in bor]
+            for v, y in zip(bor, x):
+                wu[v] = y
+        print("VESTIR piel con su ropa", len(enc))
+    from mathutils.bvhtree import BVHTree
+
+    gr = tri[~no[tri].any(1)]  # botones, hebillas y medallas: rigidos, pero con el mismo movimiento que la tela de abajo
+    if len(gr):
+        ab = BVHTree.FromPolygons([tuple(x) for x in pu], [tuple(int(k) for k in x) for x in gr], all_triangles=True)
+        bra = [i for i, x in enumerate(hu) if x in ("UpperArm", "LowerArm", "Hand")]
+        cen = tor + ua + [i for i, x in enumerate(hu) if x == "Shoulder"]
+        n = 0
+        for j in IS:
+            if not chica[j[0]] or Z["pelo"][j].any() or suel[j].any() or wu[np.ix_(j, cab)].sum(1).mean() > 0.5:
+                continue
+            y = []
+            di = []
+            for v in j[:: max(1, len(j) // 24)].tolist():
+                c, _n, i, d = ab.find_nearest(Vector(pu[v]), 0.03 * H)
+                if c is None:
+                    di.append(1)
+                    continue
+                g = 1 / (np.linalg.norm(pu[gr[i]] - np.array(c), axis=1) + 1e-4 * H)
+                y.append((wu[gr[i]] * (g / g.sum())[:, None]).sum(0))
+                di.append(d)
+            if np.median(di) < 0.012 * H and (y := np.mean(y, axis=0))[cen].sum() > 0.6:
+                if abs(y[bra].sum() - wu[np.ix_(j, bra)].sum(1).mean()) > 0.2:
+                    continue  # una pulsera es del brazo aunque el chaleco le quede mas cerca
+                wu[j] = y / y.sum()
+                n += 1
+        print("VESTIR adornos con su tela", n)
+    if Z["capa"].any():
+
+        def arbol_de(j):
+            k = KDTree(len(j))
+            for i in j.tolist():
+                k.insert(pu[i], i)
+            k.balance()
+            return k
+
+        cu = [j for j in IS if not Z["capa"][j].any() and np.linalg.norm(np.ptp(pu[j], axis=0)) > 0.5 * H]
+        kc = arbol_de(np.flatnonzero(Z["capa"]))
+        kb = arbol_de(np.concatenate(cu)) if cu else None
+        n = 0
+        for j in IS:
+            if Z["capa"][j].any() or Z["pelo"][j].any() or np.linalg.norm(np.ptp(pu[j], axis=0)) > 0.5 * H:
+                continue
+            x = j[:: max(1, len(j) // 60)]
+            dc = np.median([kc.find(pu[i])[2] for i in x])
+            if dc > 0.014 * H or (kb and np.median([kb.find(pu[i])[2] for i in x]) < 1.5 * dc):
+                continue
+            for i in j.tolist():
+                e = kc.find_n(pu[i], 4)
+                g = np.array([1 / (d + 0.002 * H) for _c, _i, d in e])
+                wu[i] = (wu[[k for _c, k, _d in e]] * (g / g.sum())[:, None]).sum(0)
+            n += 1
+        print("VESTIR adornos con la capa", n)
+
+
 def poner_colgantes(L, a):
     """crea las cadenas de huesos con fisica"""
     from mathutils import Vector
@@ -4466,6 +4726,9 @@ def poner_colgantes(L, a):
     T = buscar_colgantes(Z, seg, hu["hips"].head_local.z)
     C = []
     n = 0
+    if sum(t["tipo"] == "Pelo" for t in T) > 4:  # melena de muchos mechones: comparten cadenas, asi no se separan
+        T = [t for t in T if t["tipo"] != "Pelo"]
+        a["vrm_melena"] = True
     for t in T:
         if t["tipo"] == "Pegada":
             continue
@@ -4815,6 +5078,10 @@ def crear_esqueleto(c, L, nombre):
     c.view_layer.update()
     pesar(L, a)
     c.view_layer.update()
+    if a.get("vrm_melena"):
+        del a["vrm_melena"]
+        hu = {AL.get(pelar(b.name)[1]): b.name for b in a.data.bones if not pelar(b.name)[0] and b.get("vrm_fisica") not in TIPOS}
+        print("MELENA", poner_pelo(c, a, L, {k: v for k, v in hu.items() if k}), "cadenas")
     return a
 
 
@@ -5172,6 +5439,34 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
     return E, info
 
 
+def pestanas(Z, P, ca, X, U_, A_, al, iris, H):
+    """piezas finas pegadas al borde de arriba del ojo (pestanas y pliegue) -> puntos.   La ceja y las de abajo no"""
+    w = np.ptp(X)
+    I = set() if iris is None else set(Z["isla"][iris])
+    R = []
+    for c in np.unique(Z["isla"][ca & (np.abs(P[:, 0] - X.mean()) < 0.7 * w)]):
+        j = np.flatnonzero(Z["isla"] == c)
+        q = P[j]
+        lo, hi = q.min(0), q.max(0)
+        if c in I or Z["pelo"][j].any() or len(j) < 3:
+            continue
+        if lo[0] < X.min() - 0.35 * w or hi[0] > X.max() + 0.35 * w or hi[2] - lo[2] > 1.3 * al or hi[1] - lo[1] > 0.03 * H:
+            continue
+        u, b = np.interp(q[:, 0], X, U_), np.interp(q[:, 0], X, A_)
+        if (q[:, 2] - u).min() > 0.3 * al or (q[:, 2] > u + 0.75 * al).any():
+            continue  # la ceja
+        if hi[2] < (U_.max() + A_.min()) / 2 or np.mean(np.abs(q[:, 2] - u) < np.abs(q[:, 2] - b)) < 0.5:
+            continue  # la linea de abajo
+        dentro = (np.abs(q[:, 0] - X.mean()) < 0.35 * w) & (q[:, 2] < u - 0.35 * al) & (q[:, 2] > b + 0.2 * al)
+        if dentro.mean() > 0.12:
+            continue  # brillo, iris o blanco del ojo
+        R.append(j)
+    if not R:
+        return []
+    j = np.concatenate(R)
+    return j if np.ptp(P[j, 0]) > 0.6 * w else []
+
+
 def crear_cara(c, a, L):
     """devuelve un resumen de lo que pudo hacer"""
     if c.object and c.object.mode != "OBJECT":
@@ -5510,12 +5805,27 @@ def _crear_cara(c, a, L):
                     tap = np.array(piel, float)
                 if osc.sum() > 0.8 * tap.sum() or (l in casco and _hsv(osc)[1] > 0.5):
                     osc = tap * 0.25
+                propias = pestanas(Z, P, ca, X, U_, A_, al, ojos.get(l), H)
+                if len(propias):  # las suyas bajan con el parpado: no hace falta dibujar otras
+                    d = D.setdefault(k_, np.zeros((Z["m"], 3)))
+                    for v in propias:
+                        x, y, z = P[v]
+                        u, b, c_ = np.interp(x, xs, ar), np.interp(x, xs, ab), np.interp(x, xs, cie)
+                        if z >= u:
+                            nz = c_ + 0.3 * (z - u)
+                        else:
+                            nz = min(z, c_) if z < c_ else c_ - 0.12 * (u - z)
+                        d[v, 2] = nz - z
+                        if z > c_:
+                            d[v, 1] = min(0.0, frente(x, nz) - 0.0045 * H - y)
+                    print("PESTANAS propias", l, len(propias))
+                    fil, abi, cer = fil[:-1], abi[:-1], cer[:-1]
                 nuevos.append(
                     dict(
                         nombre="Parpado_" + ("L" if l == "left" else "R"),
                         base=abi,
                         claves={k_: cer},
-                        mats=[("Parpado", tap)] * (len(fil) - 2) + [("Pestana", osc)],
+                        mats=[("Parpado", tap)] * (len(fil) - 1 - (not len(propias))) + [("Pestana", osc)] * (not len(propias)),
                     )
                 )
         info.append(
@@ -7140,7 +7450,8 @@ class VU_PT_panel(bpy.types.Panel):
             for z in s.zonas:
                 r = b.row(align=True)
                 e = (("Bien", "STRIP_COLOR_04"), ("Revisar", "STRIP_COLOR_03"), ("Mal", "STRIP_COLOR_01"))[z.nivel]
-                r.label(text="%s: %s" % (traduce(ZONAS[z.name]), traduce(e[0]).lower()), icon=e[1])
+                n = traduce(ZONAS[z.name])
+                r.label(text=n if z.nivel else "%s: %s" % (n, traduce(e[0]).lower()), icon=e[1])
                 if z.nivel:
                     r.operator("vrm_uni.ver", text=traduce("Ver"), icon="HIDE_OFF").zona = z.name
                     b.label(text=z.texto, icon="BLANK1")

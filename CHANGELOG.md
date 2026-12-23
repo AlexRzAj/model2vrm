@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.0
+
+Better results when creating the skeleton of models with many layers of clothes.
+
+- Arms: in A-pose models the shoulder no longer ends up outside the body, and a cuff or glove is not mistaken for the elbow.
+- Clothes: covered skin moves with the cloth on top of it, so it does not poke through. Cuffs, sleeves and straps are no longer hidden by mistake.
+- Buttons, zippers, pockets and belts follow the piece they sit on.
+- Hair made of many strands shares a few bone chains, so strands no longer split apart.
+- Optional eyelids use the eyelashes of the model instead of drawing new ones.
+
 ## 2.5.1
 
 - **Create skeleton** now warns before starting if the model is too heavy or its pose cannot be used, instead of freezing Blender.
