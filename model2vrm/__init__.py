@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 3, 0),
+    "version": (2, 4, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,11 +29,35 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.3"
+MARCA = "model2vrm 2.4"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "No pude probar el movimiento: %s": "Could not run the movement test: %s",
+    "al bajar los brazos": "when the arms go down",
+    "al subir los brazos": "when the arms go up",
+    "al doblar los codos": "when the elbows bend",
+    "al agacharse": "when crouching",
+    "al girar la cabeza": "when the head turns",
+    "al mover solo el lado izquierdo": "when only the left side moves",
+    "al mover solo el lado derecho": "when only the right side moves",
+    "al girar la cintura": "when the waist turns",
+    "Hombros": "Shoulders",
+    "Codos y manos": "Elbows and hands",
+    "Rodillas y pies": "Knees and feet",
+    "Cuello y cabeza": "Neck and head",
+    "Torso": "Torso",
+    "se estira": "stretches",
+    "se abre una costura": "a seam opens",
+    "se mueve y no debería": "moves when it should not",
+    "Ver": "Show",
+    "Pone al modelo en la pose donde falla y selecciona los puntos con problemas": "Puts the model in the pose where it fails and selects the problem vertices",
+    "Este rig se mueve con controles: haz tú la pose para verlo": "This rig moves with controls: pose it yourself to see the problem",
+    "Prueba de movimiento": "Movement test",
+    "Bien": "Good",
+    "Mal": "Bad",
+    "Quitar la pose": "Remove the pose",
     "Formato": "Format",
     "VSeeFace solo abre VRM 0.x. Warudo y VNyan abren los dos": "VSeeFace only opens VRM 0.x. Warudo and VNyan open both",
     "Para VSeeFace y casi todos los programas": "For VSeeFace and almost every app",
@@ -160,7 +184,7 @@ EN = {
     "Faltan: ": "Missing: ",
     "%s: %d mallas, %d huesos reconocidos": "%s: %d meshes, %d bones recognized",
     "Revisar": "Check",
-    "Dice qué va a salir y qué problemas hay, sin exportar": "Shows what will be exported and any problems, without exporting",
+    "Dice qué va a salir, dobla el modelo en 8 poses y avisa dónde se rompe. No exporta nada": "Shows what will be exported, bends the model in 8 poses and tells you where it breaks. Nothing is exported",
     "No encuentro la imagen ": "Image not found: ",
     "Mallas (%d): %s": "Meshes (%d): %s",
     "Huesos humanos: %d": "Humanoid bones: %d",
@@ -1333,6 +1357,138 @@ def malla_datos(o, modo, pesos_de, respetar):
     )
 
 
+# =============================== PRUEBA DE MOVIMIENTO ===============================
+SIGUE = {"UpperArm": "LowerArm", "LowerArm": "Hand", "UpperLeg": "LowerLeg", "LowerLeg": "Foot"}
+partir = lambda h: ("left", h[4:]) if h.startswith("left") else ("right", h[5:]) if h.startswith("right") else ("", h)
+
+
+def poses_prueba():
+    """pose -> (texto, {hueso: hacia donde apunta o cuanto gira}, zonas que deben quedarse quietas)   mirando a -Y"""
+
+    def dos(f):
+        return {l + k: v for l, s in (("left", 1), ("right", -1)) for k, v in f(s).items()}
+
+    return {
+        "abajo": (
+            "al bajar los brazos",
+            dos(lambda s: {"UpperArm": (s * 0.3, 0, -0.95), "LowerArm": (s * 0.25, -0.15, -0.95)}),
+            "cuello rodilla",
+        ),
+        "arriba": (
+            "al subir los brazos",
+            dos(lambda s: {"UpperArm": (s * 0.57, 0, 0.82), "LowerArm": (s * 0.57, 0, 0.82)}),
+            "cuello rodilla",
+        ),
+        "codos": ("al doblar los codos", dos(lambda s: {"UpperArm": (s * 0.5, 0, -0.85), "LowerArm": (s * 0.1, -0.9, 0.35)}), ""),
+        "sentadilla": (
+            "al agacharse",
+            dos(lambda s: {"UpperLeg": (s * 0.2, -0.9, -0.45), "LowerLeg": (s * 0.05, 0.3, -0.95)}),
+            "codo cuello torso",
+        ),
+        "izquierda": (
+            "al mover solo el lado izquierdo",
+            {"leftUpperLeg": (0.1, -0.9, -0.45), "leftLowerLeg": (0.05, 0.1, -0.95), "leftUpperArm": (0.4, -0.8, 0.1)},
+            "right",
+        ),
+        "derecha": (
+            "al mover solo el lado derecho",
+            {"rightUpperLeg": (-0.1, -0.9, -0.45), "rightLowerLeg": (-0.05, 0.1, -0.95), "rightUpperArm": (-0.4, -0.8, 0.1)},
+            "left",
+        ),
+        "cabeza": ("al girar la cabeza", {"neck": ("z", 20), "head": ("z", 30)}, "codo cadera rodilla"),
+        "cintura": ("al girar la cintura", {"spine": ("z", 20), "chest": ("y", 15)}, "rodilla"),
+    }
+
+
+def giro_eje(e, g):
+    e = np.eye(3)["xyz".index(e)]
+    g = math.radians(g)
+    K = np.array([[0, -e[2], e[1]], [e[2], 0, -e[0]], [-e[1], e[0], 0]])
+    return np.eye(3) + math.sin(g) * K + (1 - math.cos(g)) * K @ K
+
+
+def medir(V, J, W, T, P, par, H, orden, quien):
+    """dobla el modelo como lo haria el programa y busca telas estiradas, costuras abiertas y partes que siguen a otra
+    V puntos en T mirando a -Y, J y W pesos, T triangulos, quien: malla de cada punto"""
+    al = float(np.ptp(V[:, 2]))
+    E = np.unique(np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), 1), axis=0)
+    L0 = np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1)
+    u = np.unique(np.rint(V / (0.0006 * al)).astype(np.int64), axis=0, return_inverse=True)[1].ravel()
+    pri = np.zeros(u.max() + 1, int)
+    pri[u[::-1]] = np.arange(len(u))[::-1]
+    art = {h: P[n] for h, n in H.items()}
+    zona = dict(UpperArm="hombro", LowerArm="codo", Hand="codo", UpperLeg="cadera", LowerLeg="rodilla", Foot="rodilla")
+    zona.update(neck="cuello", head="cuello", spine="torso", chest="torso")
+    pun = [h for h in art if partir(h)[1] in zona]
+    zp = np.array([art[h] for h in pun])
+    nz = np.array([zona[partir(h)[1]] for h in pun])
+    cerca = lambda X: np.concatenate(
+        [np.linalg.norm(X[i : i + 20000, None] - zp[None], axis=2).argmin(1) for i in range(0, len(X), 20000)]
+    )
+    zE, zV = cerca((V[E[:, 0]] + V[E[:, 1]]) / 2), cerca(V)
+    pegado = np.zeros(len(V), bool)  # puntos de los propios brazos, piernas, cuello y torso (no el pelo ni la ropa suelta)
+    for h in pun:
+        l, k = partir(h)
+        b = art.get(l + SIGUE[k]) if k in SIGUE else None
+        e = art[h] if b is None else b
+        t = np.clip((V - art[h]) @ (e - art[h]) / max((e - art[h]) @ (e - art[h]), 1e-9), 0, 1)
+        pegado |= np.linalg.norm(V - art[h] - t[:, None] * (e - art[h]), axis=1) < 0.05 * al
+    hum = np.isin(np.arange(len(orden)), [i for i, n in enumerate(orden) if n in set(H.values())])
+    prin = J[np.arange(len(V)), W.argmax(1)]
+    pegado &= hum[prin]
+    R = []
+    for pose, (_t, mv, quietas) in poses_prueba().items():
+        D = {}
+        for n in orden:
+            D[n] = D[par[n]].copy() if par[n] else np.eye(4)
+            h = next((h for h in mv if H.get(h) == n), None)
+            if not h:
+                continue
+            a = D[n][:3, :3] @ P[n] + D[n][:3, 3]
+            if isinstance(mv[h][0], str):
+                r = giro_eje(*mv[h])
+            else:
+                l, k = partir(h)
+                r = rot_entre(D[n][:3, :3] @ art[l + SIGUE[k]] + D[n][:3, 3] - a, np.array(mv[h], float))
+            X = np.eye(4)
+            X[:3, :3] = r
+            X[:3, 3] = a - r @ a
+            D[n] = X @ D[n]
+        A = np.einsum("vk,vkij->vij", W, np.array([D[n] for n in orden])[J])
+        Q = np.einsum("vij,vj->vi", A[:, :3, :3], V) + A[:, :3, 3]
+        L1 = np.linalg.norm(Q[E[:, 0]] - Q[E[:, 1]], axis=1)
+        d = (L1 - L0) / al
+        mal = (d > 0.02) & (L1 > 1.8 * np.maximum(L0, 0.004 * al))
+        abre = np.linalg.norm(Q - Q[pri[u]], axis=1) / al > 0.02
+        mueve = pegado & (np.linalg.norm(Q - V, axis=1) > 0.015 * al)
+        for z in range(len(pun)):
+            a = np.flatnonzero(zE == z)
+            v = np.flatnonzero(zV == z)
+            m = a[mal[a]]
+            hall = []
+            if len(m) >= 3:
+                x = float(np.sort(d[a])[::-1][:6].mean()) * 1000 * math.sqrt(100 * len(m) / len(a))
+                hall.append(("estira", x / 50 if len(m) >= 8 else min(x / 50, 2), np.unique(E[m])))
+            q = v[abre[v]]
+            if len(q) >= 3:
+                hall.append(("abre", 1.2 if len(q) < 12 else 2.5, q))
+            lado = partir(pun[z])[0]
+            if nz[z] in quietas.split() or (lado and lado == quietas):
+                k = v[pegado[v]]
+                if lado == quietas:  # dos botas que se tocan no son un error: cada una es de su pierna
+                    otro = {n for h, n in H.items() if partir(h)[0] and partir(h)[0] != lado}
+                    k = k[~np.isin(prin[k], [i for i, n in enumerate(orden) if n in otro])]
+                q = k[mueve[k]]
+                if len(q) >= 3 and len(q) > 0.08 * len(k):
+                    hall.append(("sigue", 1.2 if len(q) < 0.25 * len(k) else 2.5, q))
+            for tipo, x, q in hall:
+                if x < 1:
+                    continue
+                g = np.bincount(quien[q]).argmax()
+                R.append(dict(zona=str(nz[z]), pose=pose, tipo=tipo, x=round(x, 2), malla=int(g), puntos=q[quien[q] == g]))
+    return R
+
+
 # =============================== VRM 1.0 ===============================
 PRE1 = {
     "a": "aa",
@@ -1793,6 +1949,25 @@ def construir(arm, S, salida):
         zmax = max(zmax, d["co"][:, 2].max())
     if suelto:
         avisar(traduce("%d puntos sin peso: los pego al hueso más cercano") % suelto)
+    if S.get("probar"):
+        ini = np.cumsum([0] + [len(d["co"]) for d in MD])
+        R = medir(
+            np.concatenate([d["co"] for d in MD]),
+            np.concatenate([d["J"] for d in MD]).astype(int),
+            np.concatenate([d["We"] for d in MD]).astype(float),
+            np.concatenate([d["lv"][d["tl"].reshape(-1, 3)] + i for d, i in zip(MD, ini)]).astype(int),
+            P0,
+            par,
+            H,
+            orden,
+            np.repeat(np.arange(len(MD)), np.diff(ini)),
+        )
+        for r in R:
+            r["puntos"] = (r["puntos"][:400] - ini[r["malla"]]).tolist()
+            r["malla"] = MD[r["malla"]]["nombre"]
+        print("VRM_PRUEBA " + json.dumps(R))
+        print("VRM_OK prueba")
+        return
     alto = zmax - zmin
     esc = S["altura"] / alto if S["altura"] > 0 else 1.0
     if S["altura"] <= 0 and not 0.4 < alto < 3.5:
@@ -4030,9 +4205,25 @@ def pesar(L, a):
     ):  # camisas y chaquetas que acaban en la cadera no se suben con el muslo
         zm, zr = seg[hu.index("UpperLeg")][0][2], seg[hu.index("LowerLeg")][0][2]
         ic = hu.index("hips")
+        jun_ = {}
+        for i, k in enumerate(np.rint(pu / (0.0006 * H)).astype(int).tolist()):
+            jun_.setdefault(tuple(k), []).append(i)
+        jun_ = {k: np.array(v) for k, v in jun_.items() if len(v) > 1}
         for c in np.unique(Z["isla"]):
             j = np.flatnonzero(Z["isla"] == c)
             if pu[j, 2].min() > zr + 0.55 * (zm - zr) and pu[j, 0].min() < mx_ - 0.03 * H and pu[j, 0].max() > mx_ + 0.03 * H:
+                # si por abajo esta cosida a las piernas es la piel de la cadera, no una camisa
+                q = np.concatenate([k_ for k_ in jun_.values() if c in Z["isla"][k_] and len(set(Z["isla"][k_])) > 1] or [[]])
+                q = [
+                    x
+                    for x in q.astype(int)
+                    if Z["isla"][x] != c
+                    and wu[x, pr].sum() > 0.6
+                    and pu[Z["isla"] == Z["isla"][x], 2].min() < zr + 0.3 * (zm - zr)
+                ]
+                if len(q) >= 6:
+                    print("CADERA cosida a las piernas", c, len(q))
+                    continue
                 wu[j, ic] += wu[np.ix_(j, pr)].sum(1)
                 wu[np.ix_(j, pr)] = 0
     if ca is not None and "chest" in hu:  # cabezas con puas o melena por detras: toda la pieza va con la cabeza
@@ -5778,6 +5969,20 @@ class VU_expr(bpy.types.PropertyGroup):
     )
 
 
+ZONAS = dict(
+    hombro="Hombros", codo="Codos y manos", cadera="Cadera", rodilla="Rodillas y pies", cuello="Cuello y cabeza", torso="Torso"
+)
+FALLO = dict(estira="se estira", abre="se abre una costura", sigue="se mueve y no debería")
+
+
+class VU_zona(bpy.types.PropertyGroup):
+    nivel: bpy.props.IntProperty()
+    texto: StringProperty()
+    pose: StringProperty()
+    malla: StringProperty()
+    puntos: StringProperty()
+
+
 class VU_ajustes(bpy.types.PropertyGroup):
     arm: PointerProperty(name="Armature", type=bpy.types.Object, poll=es_arm)
     huesos: CollectionProperty(type=VU_hueso)
@@ -5863,6 +6068,7 @@ class VU_ajustes(bpy.types.PropertyGroup):
     )
     comercial: EnumProperty(name="Uso comercial", items=[("Disallow", "No", ""), ("Allow", "Sí", "")])
     informe: StringProperty()
+    zonas: CollectionProperty(type=VU_zona)
 
 
 def ajustes(s):
@@ -5939,6 +6145,7 @@ class VU_OT_detectar(bpy.types.Operator):
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
         s.huesos.clear()
+        s.zonas.clear()
         s.expr.clear()
         for h in TODOS:
             x = s.huesos.add()
@@ -5980,7 +6187,7 @@ class VU_OT_detectar(bpy.types.Operator):
 class VU_OT_revisar(bpy.types.Operator):
     bl_idname = "vrm_uni.revisar"
     bl_label = "Revisar"
-    bl_description = "Dice qué va a salir y qué problemas hay, sin exportar"
+    bl_description = "Dice qué va a salir, dobla el modelo en 8 poses y avisa dónde se rompe. No exporta nada"
 
     def execute(self, c):
         s = c.scene.vrm_uni
@@ -6012,7 +6219,118 @@ class VU_OT_revisar(bpy.types.Operator):
             T.append(traduce("! No hay parpadeo: necesita una shape key"))
         if "A" not in E:
             T.append(traduce("! No hay boca A: necesita una shape key"))
-        s.informe = "\n".join(T + ["! " + a for a in AVISOS])
+        av = list(AVISOS)
+        s.zonas.clear()
+        if not f:
+            if c.window:
+                c.window.cursor_set("WAIT")
+            try:
+                R = lanzar(c, "", "0", True)
+                for z in ZONAS:
+                    q = sorted((r for r in R if r["zona"] == z), key=lambda r: -r["x"])
+                    x = s.zonas.add()
+                    x.name = z
+                    if q:
+                        q = q[0]
+                        x.nivel = 2 if q["x"] >= 2.4 else 1
+                        x.texto = "%s %s" % (traduce(FALLO[q["tipo"]]), traduce(poses_prueba()[q["pose"]][0]))
+                        x.pose, x.malla, x.puntos = q["pose"], q["malla"], json.dumps(q["puntos"])
+            except Exception as e:  # si la prueba falla, el resto del informe igual sirve
+                s.zonas.clear()
+                av.append(traduce("No pude probar el movimiento: %s") % e)
+            finally:
+                if c.window:
+                    c.window.cursor_set("DEFAULT")
+        s.informe = "\n".join(T + ["! " + a for a in av])
+        return {"FINISHED"}
+
+
+def posar(c, arm, H, pose):
+    """pone el esqueleto en una pose de prueba.   Guarda la anterior para poder volver"""
+    from mathutils import Matrix, Vector
+
+    quitar_pose(c, arm)
+    arm["vrm_pose"] = json.dumps({p.name: [x for f in p.matrix_basis for x in f] for p in arm.pose.bones})
+    arm.data.pose_position = "POSE"
+    for p in arm.pose.bones:
+        p.matrix_basis.identity()
+    c.view_layer.update()
+    M = arm.matrix_world
+    pos = lambda h: np.array(M @ arm.pose.bones[H[h]].head)
+    v = pos("leftUpperArm") - pos("rightUpperArm")
+    G = giro_eje("z", math.degrees(math.atan2(v[1], v[0])))
+    mv = poses_prueba()[pose][1]
+    movio = False
+    for h in ("spine", "chest", "neck", "head", *[l + k for l in ("left", "right") for k in SIGUE]):
+        if h not in mv or h not in H or H[h] not in arm.pose.bones:
+            continue
+        a = pos(h)
+        if isinstance(mv[h][0], str):
+            r = G @ giro_eje(*mv[h]) @ G.T
+        else:
+            l, k = partir(h)
+            r = rot_entre(pos(l + SIGUE[k]) - a, G @ np.array(mv[h], float))
+        X = Matrix.Translation(Vector(a)) @ Matrix(r.tolist()).to_4x4() @ Matrix.Translation(-Vector(a))
+        p = arm.pose.bones[H[h]]
+        antes = p.matrix.copy()
+        p.matrix = M.inverted() @ X @ M @ p.matrix
+        c.view_layer.update()
+        movio |= any(abs(a_ - b_) > 1e-3 for f, g in zip(antes, p.matrix) for a_, b_ in zip(f, g))
+    return movio
+
+
+def quitar_pose(c, arm):
+    from mathutils import Matrix
+
+    if "vrm_pose" not in arm:
+        return
+    for n, m in json.loads(arm["vrm_pose"]).items():
+        if n in arm.pose.bones:
+            arm.pose.bones[n].matrix_basis = Matrix([m[i : i + 4] for i in range(0, 16, 4)])
+    del arm["vrm_pose"]
+    c.view_layer.update()
+
+
+class VU_OT_ver(bpy.types.Operator):
+    bl_idname = "vrm_uni.ver"
+    bl_label = "Ver"
+    bl_description = "Pone al modelo en la pose donde falla y selecciona los puntos con problemas"
+    bl_options = {"UNDO"}
+    zona: StringProperty()
+
+    def execute(self, c):
+        s = c.scene.vrm_uni
+        if not s.arm:
+            self.report({"ERROR"}, traduce("Pulsa Detectar primero"))
+            return {"CANCELLED"}
+        if c.object and c.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        z = s.zonas.get(self.zona)
+        if not z:
+            quitar_pose(c, s.arm)
+            return {"FINISHED"}
+        try:
+            H = analizar(s, ajustes(s)["huesos"])[1]
+        except Aviso as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        if not posar(c, s.arm, H, z.pose):
+            self.report({"WARNING"}, traduce("Este rig se mueve con controles: haz tú la pose para verlo"))
+        o = c.scene.objects.get(z.malla)
+        if o and o.type == "MESH" and o.visible_get():
+            for x in c.selected_objects:
+                x.select_set(False)
+            o.select_set(True)
+            c.view_layer.objects.active = o
+            q = json.loads(z.puntos)
+            if q and max(q) < len(o.data.vertices):
+                me = o.data
+                me.polygons.foreach_set("select", np.zeros(len(me.polygons), bool))
+                me.edges.foreach_set("select", np.zeros(len(me.edges), bool))
+                b = np.zeros(len(me.vertices), bool)
+                b[q] = True
+                me.vertices.foreach_set("select", b)
+        self.report({"INFO"}, traduce(ZONAS[z.name]) + ": " + z.texto)
         return {"FINISHED"}
 
 
@@ -6371,7 +6689,7 @@ def _menu_dae(self, c):
     self.layout.operator("vrm_uni.dae", text=traduce("Modelo para VRM (.dae .obj .fbx .glb)"))
 
 
-def lanzar(c, salida, formato):
+def lanzar(c, salida, formato, probar=False):
     s = c.scene.vrm_uni
     if s.mio and s.autor:
         mi_nombre(s.autor)
@@ -6386,7 +6704,10 @@ def lanzar(c, salida, formato):
     try:
         cop, yo, aj = (os.path.join(d, x) for x in ("copia.blend", "exportar.py", "ajustes.json"))
         open(yo, "w", encoding="utf-8").write(txt)
-        json.dump(dict(ajustes(s), formato=formato, idioma=IDIOMA[0], arm=s.arm.name, escena=c.scene.name), open(aj, "w", encoding="utf-8"))
+        json.dump(
+            dict(ajustes(s), formato=formato, probar=probar, idioma=IDIOMA[0], arm=s.arm.name, escena=c.scene.name),
+            open(aj, "w", encoding="utf-8"),
+        )
         if c.object and c.object.mode != "OBJECT":
             c.object.update_from_editmode()
         bpy.ops.wm.save_as_mainfile(filepath=cop, copy=True, relative_remap=True, compress=False)
@@ -6405,6 +6726,8 @@ def lanzar(c, salida, formato):
     if not ok:
         e = [x for x in G if x.startswith("ERROR_VRM")]
         raise Aviso(e[0][10:] if e else traduce("Algo falló. Mira Window > Toggle System Console. ") + " | ".join(G[-3:]))
+    if probar:
+        return json.loads(next(x for x in G if x.startswith("VRM_PRUEBA "))[11:])
     return ok[0][7:], [x[7:] for x in G if x.startswith("AVISO:")]
 
 
@@ -6479,6 +6802,19 @@ class VU_PT_panel(bpy.types.Panel):
                     t = t[len(k) :]
                     b.label(text=k, icon="ERROR" if mal and p else "NONE" if not mal else "BLANK1")
                     p = 0
+
+        if s.zonas:
+            b = l.box().column(align=True)
+            b.label(text=traduce("Prueba de movimiento"), icon="POSE_HLT")
+            for z in s.zonas:
+                r = b.row(align=True)
+                e = (("Bien", "STRIP_COLOR_04"), ("Revisar", "STRIP_COLOR_03"), ("Mal", "STRIP_COLOR_01"))[z.nivel]
+                r.label(text="%s: %s" % (traduce(ZONAS[z.name]), traduce(e[0]).lower()), icon=e[1])
+                if z.nivel:
+                    r.operator("vrm_uni.ver", text=traduce("Ver"), icon="HIDE_OFF").zona = z.name
+                    b.label(text=z.texto, icon="BLANK1")
+            if s.arm and "vrm_pose" in s.arm:
+                b.operator("vrm_uni.ver", text=traduce("Quitar la pose"), icon="LOOP_BACK").zona = ""
 
         def sec(p):
             b = l.box()
@@ -6582,9 +6918,11 @@ CL = (
     VU_OT_idioma,
     VU_hueso,
     VU_expr,
+    VU_zona,
     VU_ajustes,
     VU_OT_detectar,
     VU_OT_revisar,
+    VU_OT_ver,
     VU_OT_marcar,
     VU_OT_pose,
     VU_OT_hoja,

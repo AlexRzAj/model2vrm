@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0
+
+- Movement test inside **2. Check**: bends the model in 8 poses and shows where it breaks.
+- Thigh skin that is sewn to the legs no longer stays behind with the hips.
+
 ## 2.3.0
 
 - Exports VRM 1.0 as well as VRM 0.x, or both at once.

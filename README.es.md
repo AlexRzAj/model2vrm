@@ -38,12 +38,25 @@ Necesitas Blender 4.2 o más nuevo.
 | 1 | **Abrir modelo** | Carga el archivo. Sáltalo si tu modelo ya está abierto. |
 | 2 | **Crear esqueleto** | Solo aparece cuando el modelo no trae huesos. |
 | 3 | **Expresiones > Crear parpadeo y boca** | Solo si tu modelo aún no tiene expresiones. |
-| 4 | **2. Revisar** | Dice qué se va a exportar y qué problemas hay. |
+| 4 | **2. Revisar** | Dice qué se va a exportar y hace la prueba de movimiento. |
 | 5 | **3. Exportar VRM** | Guarda el `.vrm`. La versión se elige en **Formato**, justo debajo. |
 
 Si tu modelo ya trae huesos, pulsa **1. Detectar** en vez del paso 2.
 
 **Para que salga mejor,** el personaje debe estar de pie, mirando al frente (vista Front) y con los brazos separados del cuerpo, en T o en A.
+
+### La prueba de movimiento
+
+**2. Revisar** dobla una copia de tu modelo en 8 poses: brazos abajo, brazos arriba, codos, agachado, un lado a la vez, cabeza y cintura.
+Cada zona del cuerpo sale como **bien**, **revisar** o **mal**. Pulsa **Ver** y Blender pone a tu modelo en la pose que falla, con los puntos del problema seleccionados.
+
+Encuentra:
+
+- tela o piel que se estira demasiado,
+- costuras que se abren,
+- partes que siguen al hueso equivocado, como un cuello de camisa que gira con la cabeza.
+
+No te dice si una pose se ve natural, y se le pueden escapar articulaciones tiesas. Tus ojos tienen la última palabra.
 
 ### ¿Qué formato elijo?
 

@@ -38,12 +38,25 @@ You need Blender 4.2 or newer.
 | 1 | **Open model** | Loads the file. Skip it if your model is already open. |
 | 2 | **Create skeleton** | Only shows up when the model has no bones. |
 | 3 | **Expressions > Create blink and mouth** | Only if your model has no expressions yet. |
-| 4 | **2. Check** | Lists what will be exported and any problems. |
+| 4 | **2. Check** | Lists what will be exported and runs the movement test. |
 | 5 | **3. Export VRM** | Saves the `.vrm`. Pick the version in **Format**, right below. |
 
 If your model already has bones, press **1. Detect** instead of step 2.
 
 **For the best result** the character should stand up, face forward (Front view) and keep the arms away from the body, in T-pose or A-pose.
+
+### The movement test
+
+**2. Check** bends a copy of your model in 8 poses: arms down, arms up, elbows, crouch, one side at a time, head and waist.
+Each body area gets **good**, **check** or **bad**. Press **Show** and Blender puts your model in the pose that fails, with the problem vertices selected.
+
+It finds:
+
+- cloth or skin that stretches too much,
+- seams that open,
+- parts that follow the wrong bone, like a collar that turns with the head.
+
+It does not tell you if a pose looks natural, and it can miss stiff joints. Your eyes still have the last word.
 
 ### Which format should I pick?
 
