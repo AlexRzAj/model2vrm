@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.0
+
+- New **Fix what can be fixed** button under **2. Check**. It corrects weights where the check found problems, tests again, and keeps only the changes that help: hair or parts tied to a loose bone, seams that open, parts that follow the wrong bone, stretched cloth. The shape of the model does not change.
+- **2. Check** now counts the points that do not follow any body bone.
+
 ## 2.7.0
 
 - **Tails**: Create skeleton finds a tail that starts at the back of the hips, separate or joined to the body, and gives it one chain with physics.

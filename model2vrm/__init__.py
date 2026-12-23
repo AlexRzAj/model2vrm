@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 7, 0),
+    "version": (2, 8, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,11 +29,19 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.7"
+MARCA = "model2vrm 2.8"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Arreglar lo que se pueda": "Fix what can be fixed",
+    "Corrige los pesos donde la revisión encontró fallas y vuelve a probar. Solo deja los cambios que mejoran. No cambia la forma del modelo. Se deshace con Ctrl+Z": "Corrects the weights where the check found problems and tests again. Keeps only the changes that help. Does not change the shape of the model. Undo with Ctrl+Z",
+    "%d puntos de %s no siguen a ningún hueso del cuerpo. Pulsa Arreglar": "%d points of %s do not follow any body bone. Press Fix",
+    "%d puntos sueltos ya siguen al cuerpo": "%d loose points now follow the body",
+    "Arreglado: %s": "Fixed: %s",
+    "Mejoró, pero revísalo: %s": "Better, but take a look: %s",
+    "No pude arreglarlo solo: %s": "Could not fix on its own: %s",
+    "No había nada que arreglar": "Nothing to fix",
     "Puse las texturas de: %s": "Textures added to: %s",
     "Sin textura: %s": "No texture found for: %s",
     "Es muy pesado (%d mil puntos) y Blender puede quedarse sin responder unos %d minutos. Lo que más pesa: %s. Redúcelo con el modificador Decimate": "It is very heavy (%d thousand vertices) and Blender may stop responding for about %d minutes. Heaviest parts: %s. Reduce it with the Decimate modifier",
@@ -1983,7 +1991,7 @@ def construir(arm, S, salida):
             np.repeat(np.arange(len(MD)), np.diff(ini)),
         )
         for r in R:
-            r["puntos"] = (r["puntos"][:400] - ini[r["malla"]]).tolist()
+            r["puntos"] = (r["puntos"][:3000] - ini[r["malla"]]).tolist()
             r["malla"] = MD[r["malla"]]["nombre"]
         print("VRM_PRUEBA " + json.dumps(R))
         print("VRM_OK prueba")
@@ -6803,6 +6811,7 @@ class VU_ajustes(bpy.types.PropertyGroup):
     comercial: EnumProperty(name="Uso comercial", items=[("Disallow", "No", ""), ("Allow", "Sí", "")])
     informe: StringProperty()
     zonas: CollectionProperty(type=VU_zona)
+    arreglable: BoolProperty()
 
 
 def ajustes(s):
@@ -6918,6 +6927,328 @@ class VU_OT_detectar(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def llenar_zonas(s, R):
+    s.zonas.clear()
+    for z in ZONAS:
+        q = sorted((r for r in R if r["zona"] == z), key=lambda r: -r["x"])
+        x = s.zonas.add()
+        x.name = z
+        if q:
+            q = q[0]
+            x.nivel = 2 if q["x"] >= 2.4 else 1
+            x.texto = "%s %s" % (traduce(FALLO[q["tipo"]]), traduce(poses_prueba()[q["pose"]][0]))
+            x.pose, x.malla, x.puntos = q["pose"], q["malla"], json.dumps(q["puntos"])
+
+
+# =============================== ARREGLAR ===============================
+def perdidos(L, arm, H):
+    """puntos atados a un hueso suelto que no es del cuerpo y esta lejos de ellos: se quedan quietos -> {malla: [puntos]}"""
+    hum = set(H.values())
+    su = {}
+    for b in arm.data.bones:
+        if b.name not in hum and not any(p.name in hum for p in b.parent_recursive) and b.get("vrm_fisica") not in TIPOS:
+            su[b.name] = (np.array(arm.matrix_world @ b.head_local), np.array(arm.matrix_world @ b.tail_local))
+    if not su:
+        return {}
+    pie = [arm.matrix_world @ arm.data.bones[n].head_local for n in hum]
+    al = max(p.z for p in pie) - min(p.z for p in pie)
+    R = {}
+    for o, k in L:
+        if o.type != "MESH" or k != "pesos":
+            continue
+        G = {g.index: su[g.name] for g in o.vertex_groups if g.name in su}
+        if not G:
+            continue
+        M = np.array(o.matrix_world)
+        q = []
+        for v in o.data.vertices:
+            t = sum(g.weight for g in v.groups)
+            m = max((g for g in v.groups if g.group in G), key=lambda g: g.weight, default=None)
+            if m is None or sum(g.weight for g in v.groups if g.group in G) < 0.5 * t:
+                continue
+            a, b = G[m.group]
+            x = M[:3, :3] @ np.array(v.co) + M[:3, 3]
+            u = min(1, max(0, float((x - a) @ (b - a) / max((b - a) @ (b - a), 1e-9))))
+            if np.linalg.norm(x - a - u * (b - a)) > 0.12 * al:
+                q.append(v.index)
+        if q:
+            R[o.name] = q
+    return R
+
+
+class Pesos:
+    """los pesos de todas las mallas juntas, para corregirlos y poder volver atras"""
+
+    def __init__(self, L, arm):
+        self.L = [o for o, k in L if o.type == "MESH" and k == "pesos" and o.vertex_groups]
+        self.Z = piezas(self.L)
+        self.nom = [b.name for b in arm.data.bones]
+        ix = {n: i for i, n in enumerate(self.nom)}
+        u = self.Z["u"]
+        self.W = np.zeros((len(u), len(ix)), np.float32)
+        for (i0, _), o in zip(self.Z["D"], self.L):
+            G = {g.index: ix[g.name] for g in o.vertex_groups if g.name in ix}
+            for v in o.data.vertices:
+                for g in v.groups:
+                    if g.group in G:
+                        self.W[i0 + v.index, G[g.group]] = g.weight
+        t = self.W.sum(1, keepdims=True)
+        self.W /= np.where(t > 0, t, 1)
+        self.vec = {}
+        for a, b in self.Z["ev"].tolist():
+            self.vec.setdefault(a, set()).add(b)
+            self.vec.setdefault(b, set()).add(a)
+        self.nv = np.bincount(u, minlength=self.Z["m"])
+
+    def puntos(self, r):
+        for (i0, i1), o in zip(self.Z["D"], self.L):
+            if o.name == r["malla"] and r["puntos"] and max(r["puntos"]) < i1 - i0:
+                return np.array(r["puntos"]) + i0
+        return np.zeros(0, int)
+
+    def junto(self):
+        """pesos por posicion: los puntos repetidos en el mismo sitio valen como uno"""
+        w = np.zeros((self.Z["m"], self.W.shape[1]), np.float32)
+        np.add.at(w, self.Z["u"], self.W)
+        return w / self.nv[:, None]
+
+    def guardar(self, W, v):
+        """escribe los pesos nuevos W en los puntos v (indices de todas las mallas juntas)"""
+        for (i0, i1), o in zip(self.Z["D"], self.L):
+            for i in v[(v >= i0) & (v < i1)].tolist():
+                w = W[i]
+                k = [j for j in np.argsort(-w)[:4].tolist() if w[j] > 0.004]
+                t = float(sum(w[j] for j in k))
+                if not k:
+                    continue
+                for g in [g.group for g in o.data.vertices[i - i0].groups]:
+                    if o.vertex_groups[g].name in self.nom:
+                        o.vertex_groups[g].remove([i - i0])
+                for j in k:
+                    g = o.vertex_groups.get(self.nom[j]) or o.vertex_groups.new(name=self.nom[j])
+                    g.add([i - i0], float(w[j]) / t, "REPLACE")
+            o.data.update()
+        self.W[v] = W[v]
+
+
+def arreglar_sueltos(P, L, arm, H):
+    """el pelo va con la cabeza; lo demas copia a la superficie sana mas cercana"""
+    from mathutils.kdtree import KDTree
+
+    F = perdidos(L, arm, H)
+    if not F:
+        return 0
+    Z, u, pu = P.Z, P.Z["u"], P.Z["pu"]
+    v = np.concatenate([np.array(F[o.name]) + i0 for (i0, _), o in zip(Z["D"], P.L) if o.name in F])
+    W = P.W.copy()
+    ma = np.zeros(Z["m"], bool)
+    ma[u[v]] = True
+    ju = P.junto()
+    ju[ma] = 0
+    hum = [i for i, n in enumerate(P.nom) if n in set(H.values())]
+    cz = arm.matrix_world @ arm.data.bones[H["head"]].head_local if "head" in H else None
+    pelo = Z["pelo"] & (pu[:, 2] > cz.z - 0.35 * Z["H"]) if cz else Z["pelo"] & False
+    ca = P.nom.index(H["head"]) if cz else 0
+    sano = np.flatnonzero(~ma & ~Z["pelo"] & (ju[:, hum].sum(1) > 0.5))
+    if not len(sano):
+        return 0
+    sano = sano[:: max(1, len(sano) // 40000)]
+    k = KDTree(len(sano))
+    for i in sano.tolist():
+        k.insert(pu[i], i)
+    k.balance()
+    inv = {n: h for h, n in H.items()}
+    A, B = [], []
+    for i in hum:  # cada hueso llega hasta el siguiente del cuerpo
+        b = arm.data.bones[P.nom[i]]
+        l, q = partir(inv[b.name])
+        t = H.get(l + SIGUE[q]) if q in SIGUE else None
+        A.append(arm.matrix_world @ b.head_local)
+        B.append(arm.matrix_world @ (arm.data.bones[t].head_local if t else b.tail_local))
+    A, B = np.array(A), np.array(B)
+
+    def hueso_cerca(x):
+        t = np.clip(((x - A) * (B - A)).sum(1) / np.maximum(((B - A) ** 2).sum(1), 1e-9), 0, 1)
+        g = 1 / (np.linalg.norm(x - A - t[:, None] * (B - A), axis=1) + 0.004 * Z["H"]) ** 5
+        return g / g.sum()
+
+    for c in np.unique(Z["isla"][ma]):
+        j = np.flatnonzero((Z["isla"] == c) & ma)
+        if pelo[j].mean() > 0.5:
+            ju[j] = 0
+            ju[j, ca] = 1
+            continue
+        for i in j.tolist():
+            e = k.find_n(pu[i], 4)
+            if e[0][2] > 0.04 * Z["H"]:  # no hay piel sana cerca (un brazo entero suelto): va con los huesos que tiene al lado
+                g = hueso_cerca(pu[i])
+                ju[i] = 0
+                ju[i, hum] = g
+                continue
+            g = np.array([1 / (d + 0.002 * Z["H"]) for _c, _i, d in e])
+            ju[i] = (ju[[x for _c, x, _d in e]] * (g / g.sum())[:, None]).sum(0)
+        if np.linalg.norm(np.ptp(pu[Z["isla"] == c], axis=0)) < 0.13 * Z["H"] and ma[Z["isla"] == c].all():
+            ju[j] = ju[j].mean(0)  # una pieza chica entera es rigida
+    W[v] = ju[u[v]]
+    P.guardar(W, v)
+    return len(v)
+
+
+def arreglar_costuras(P, R, arm, H):
+    """costuras: los puntos que estan en el mismo sitio se mueven igual.   Partes que siguen a otra: se les quita ese hueso"""
+    Z, u = P.Z, P.Z["u"]
+    W = P.W.copy()
+    toc = []
+    ab = [P.puntos(r) for r in R if r["tipo"] == "abre"]
+    if ab:
+        g = np.unique(np.rint(Z["V"] / (0.0006 * Z["H"])).astype(np.int64), axis=0, return_inverse=True)[1].ravel()
+        x = np.unique(g[np.concatenate(ab)])
+        v = np.flatnonzero(np.isin(g, x))
+        s_ = np.zeros((g.max() + 1, W.shape[1]), np.float32)
+        np.add.at(s_, g[v], W[v])
+        W[v] = s_[g[v]] / np.maximum(np.bincount(g, minlength=len(s_))[g[v]], 1)[:, None]
+        toc.append(v)
+    inv = {n: h for h, n in H.items()}
+    for r in R:
+        if r["tipo"] != "sigue":
+            continue
+        v = P.puntos(r)
+        if not len(v):
+            continue
+        v = np.flatnonzero(np.isin(u, u[v]))
+        mv = {H[h] for h in poses_prueba()[r["pose"]][1] if h in H}
+        malo = [
+            i
+            for i, n in enumerate(P.nom)
+            if n in mv or any(p.name in mv for p in arm.data.bones[n].parent_recursive if n in arm.data.bones)
+        ]
+        q = W[np.ix_(v, malo)].copy()
+        W[np.ix_(v, malo)] = 0
+        for c, i in enumerate(malo):  # si era de una pierna y sigue a la otra, pasa a la suya
+            l, k = partir(inv.get(P.nom[i], ""))
+            o = {"left": "right", "right": "left"}.get(l)
+            if o and o + k in H and o == {"izquierda": "right", "derecha": "left"}.get(r["pose"]):
+                W[v, P.nom.index(H[o + k])] += q[:, c]
+        t = W[v].sum(1)
+        ok = t > 0.1
+        W[v[ok]] /= t[ok, None]
+        W[v[~ok]] = P.W[v[~ok]]
+        toc.append(v[ok])
+    if toc:
+        v = np.unique(np.concatenate(toc))
+        P.guardar(W, v)
+
+
+def arreglar_estirones(P, R, vueltas):
+    """reparte el doblez entre mas puntos alrededor de donde se estira"""
+    v = [P.puntos(r) for r in R if r["tipo"] == "estira"]
+    v = np.unique(P.Z["u"][np.concatenate(v)]) if v else np.zeros(0, int)
+    if not len(v):
+        return
+    z = set(v.tolist())
+    for _ in range(3):
+        z |= {k for i in z for k in P.vec.get(i, ())}
+    ju = P.junto()
+    z = [i for i in z if P.vec.get(i)]
+    for _ in range(vueltas):
+        n = [0.4 * ju[i] + 0.6 * ju[list(P.vec[i])].mean(0) for i in z]
+        for i, y in zip(z, n):
+            ju[i] = y
+    ma = np.zeros(P.Z["m"], bool)
+    ma[z] = True
+    v = np.flatnonzero(ma[P.Z["u"]])
+    W = P.W.copy()
+    W[v] = ju[P.Z["u"][v]]
+    P.guardar(W, v)
+
+
+class VU_OT_arreglar(bpy.types.Operator):
+    bl_idname = "vrm_uni.arreglar"
+    bl_label = "Arreglar lo que se pueda"
+    bl_description = (
+        "Corrige los pesos donde la revisión encontró fallas y vuelve a probar. "
+        "Solo deja los cambios que mejoran. No cambia la forma del modelo. Se deshace con Ctrl+Z"
+    )
+    bl_options = {"UNDO"}
+
+    def execute(self, c):
+        s = c.scene.vrm_uni
+        if not s.arm:
+            self.report({"ERROR"}, traduce("Pulsa Detectar primero"))
+            return {"CANCELLED"}
+        if c.object and c.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        quitar_pose(c, s.arm)
+        if c.window:
+            c.window.cursor_set("WAIT")
+        nota = lambda R: sum(max([r["x"] for r in R if r["zona"] == z] or [0]) for z in ZONAS)
+        nivel = lambda R, z: (lambda x: 2 if x >= 2.4 else 1 if x >= 1 else 0)(max([r["x"] for r in R if r["zona"] == z] or [0]))
+        T = []
+        try:
+            L, H, _c, _p = analizar(s, ajustes(s)["huesos"])
+            AVISOS.clear()
+            if c.scene.get("vrm_origen") and os.path.isfile(c.scene["vrm_origen"]):
+                M = {x.material for o, _ in L for x in o.material_slots if x.material}
+                buscar_texturas(
+                    [n.image for m in M if m.node_tree for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and n.image],
+                    c.scene["vrm_origen"],
+                )
+                poner_texturas(M, c.scene["vrm_origen"])
+                T += [a for a in AVISOS if a.startswith(traduce("Puse las texturas de: %s").split("%")[0])]
+            P = Pesos(L, s.arm)
+            R0 = R = lanzar(c, "", "0", True)
+            n = arreglar_sueltos(P, L, s.arm, H)
+            if n:
+                T.append(traduce("%d puntos sueltos ya siguen al cuerpo") % n)
+                R = lanzar(c, "", "0", True)
+
+            def probar(f):
+                nonlocal R
+                W = P.W.copy()
+                f()
+                v = np.flatnonzero((W != P.W).any(1))
+                if not len(v):
+                    return False
+                N = lanzar(c, "", "0", True)
+                if nota(N) < nota(R) - 0.05 and not any(nivel(N, z) > nivel(R, z) for z in ZONAS):
+                    R = N
+                    return True
+                P.guardar(W, v)
+                return False
+
+            for _ in range(2):
+                a = nota(R)
+                if any(r["tipo"] != "estira" for r in R):
+                    probar(lambda: arreglar_costuras(P, R, s.arm, H))
+                for vu in (6, 12, 25):
+                    if not any(r["tipo"] == "estira" for r in R):
+                        break
+                    probar(lambda: arreglar_estirones(P, R, vu))
+                if not R or nota(R) > a - 0.05:
+                    break
+        except Aviso as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        finally:
+            if c.window:
+                c.window.cursor_set("DEFAULT")
+        bien = [z for z in ZONAS if nivel(R0, z) and not nivel(R, z)]
+        mejor = [
+            z
+            for z in ZONAS
+            if nivel(R, z) and max(r["x"] for r in R0 + R if r["zona"] == z) > max(r["x"] for r in R if r["zona"] == z) + 0.05
+        ]
+        queda = [z for z in ZONAS if nivel(R, z) and z not in mejor]
+        for t, q in (("Arreglado: %s", bien), ("Mejoró, pero revísalo: %s", mejor), ("No pude arreglarlo solo: %s", queda)):
+            if q:
+                T.append(traduce(t) % ", ".join(traduce(ZONAS[z]).lower() for z in q))
+        llenar_zonas(s, R)
+        s.arreglable = False
+        s.informe = "\n".join(T or [traduce("No había nada que arreglar")])
+        self.report({"INFO"}, T[0] if T else traduce("No había nada que arreglar"))
+        return {"FINISHED"}
+
+
 class VU_OT_revisar(bpy.types.Operator):
     bl_idname = "vrm_uni.revisar"
     bl_label = "Revisar"
@@ -6925,6 +7256,7 @@ class VU_OT_revisar(bpy.types.Operator):
 
     def execute(self, c):
         s = c.scene.vrm_uni
+        s.arreglable = False
         try:
             if not s.arm:
                 bpy.ops.vrm_uni.detectar()
@@ -6954,21 +7286,15 @@ class VU_OT_revisar(bpy.types.Operator):
         if "A" not in E:
             T.append(traduce("! No hay boca A: necesita una shape key"))
         av = list(AVISOS)
+        for n, k in perdidos(L, s.arm, H).items():
+            av.append(traduce("%d puntos de %s no siguen a ningún hueso del cuerpo. Pulsa Arreglar") % (len(k), n))
+            s.arreglable = True
         s.zonas.clear()
         if not f:
             if c.window:
                 c.window.cursor_set("WAIT")
             try:
-                R = lanzar(c, "", "0", True)
-                for z in ZONAS:
-                    q = sorted((r for r in R if r["zona"] == z), key=lambda r: -r["x"])
-                    x = s.zonas.add()
-                    x.name = z
-                    if q:
-                        q = q[0]
-                        x.nivel = 2 if q["x"] >= 2.4 else 1
-                        x.texto = "%s %s" % (traduce(FALLO[q["tipo"]]), traduce(poses_prueba()[q["pose"]][0]))
-                        x.pose, x.malla, x.puntos = q["pose"], q["malla"], json.dumps(q["puntos"])
+                llenar_zonas(s, lanzar(c, "", "0", True))
             except Exception as e:  # si la prueba falla, el resto del informe igual sirve
                 s.zonas.clear()
                 av.append(traduce("No pude probar el movimiento: %s") % e)
@@ -7674,6 +8000,10 @@ class VU_PT_panel(bpy.types.Panel):
                     b.label(text=z.texto, icon="BLANK1")
             if s.arm and "vrm_pose" in s.arm:
                 b.operator("vrm_uni.ver", text=traduce("Quitar la pose"), icon="LOOP_BACK").zona = ""
+        if s.arreglable or any(z.nivel for z in s.zonas):
+            q = l.column()
+            q.scale_y = 1.3
+            q.operator("vrm_uni.arreglar", icon="MODIFIER", text=traduce("Arreglar lo que se pueda"))
 
         def sec(p):
             b = l.box()
@@ -7792,6 +8122,7 @@ CL = (
     VU_OT_detectar,
     VU_OT_revisar,
     VU_OT_ver,
+    VU_OT_arreglar,
     VU_OT_marcar,
     VU_OT_pose,
     VU_OT_hoja,
