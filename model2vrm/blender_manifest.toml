@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "model2vrm"
+version = "2.2.0"
+name = "Model2VRM"
+tagline = "Turn any humanoid model into a VRM avatar"
+maintainer = "ReeseTart"
+type = "add-on"
+website = "https://github.com/AlexRzAj/model2vrm"
+
+tags = ["Import-Export", "Rigging"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2026 ReeseTart"]
+
+[permissions]
+files = "Open models and textures, write the VRM, use a temporary copy"
