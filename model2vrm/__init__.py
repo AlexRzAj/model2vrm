@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 4, 0),
+    "version": (2, 5, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,11 +29,25 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.4"
+MARCA = "model2vrm 2.5"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Opcionales": "Optional extras",
+    "Apagado = el modelo sale tal como es": "Off = the model stays as it is",
+    "Parpadeo y boca": "Blink and mouth",
+    "Crea parpadeo, vocales, alegría y tristeza moviendo los párpados y labios que el modelo ya trae": "Creates blink, vowels, joy and sorrow by moving the eyelids and lips the model already has",
+    "Física en el pelo": "Hair physics",
+    "Si el pelo está pegado a la cabeza, le crea huesos para que se mueva": "If the hair is fixed to the head, creates bones so it can move",
+    "Agregar lo marcado": "Add what is checked",
+    "Agrega al modelo solo lo que marcaste arriba. Se deshace con Ctrl+Z": "Adds only what you checked above. Undo with Ctrl+Z",
+    "Marca primero qué quieres agregar": "First check what you want to add",
+    "Agregar física al pelo": "Add hair physics",
+    "Para modelos que ya traen huesos pero no en el pelo: le crea cadenas y reparte sus pesos. El resto no cambia": "For models that have bones but none in the hair: creates chains and their weights. Nothing else changes",
+    "El pelo ya trae sus propios huesos: selecciónalos en Pose Mode y pulsa Pelo": "The hair already has its own bones: select them in Pose Mode and press Hair",
+    "No encontré pelo que cuelgue. Ayuda que el material se llame hair o pelo": "No hanging hair found. It helps if the material is called hair",
+    "Pelo con física: %d cadenas nuevas": "Hair physics: %d new chains",
     "No pude probar el movimiento: %s": "Could not run the movement test: %s",
     "al bajar los brazos": "when the arms go down",
     "al subir los brazos": "when the arms go up",
@@ -4521,6 +4535,184 @@ def sueltas(c):
     ]
 
 
+def mechones(L, a, H):
+    """pelo que cuelga de un modelo que ya trae huesos -> lista de cadenas.   No toca nada, solo mide"""
+    Z = piezas(L)
+    al, pu, u, m = Z["H"], Z["pu"], Z["u"], Z["m"]
+    M = np.array(a.matrix_world)
+    cab = (M @ [*a.data.bones[H["head"]].head_local, 1])[:3]
+    we = np.zeros(m)  # cuanto sigue cada punto a la cabeza, y si ya lo mueve otro hueso suelto
+    otro = np.zeros(m)
+    hum = set(H.values())
+    k = 0
+    for o in L:
+        ng = {g.index: g.name for g in o.vertex_groups}
+        for v in o.data.vertices:
+            t = {ng[g.group]: g.weight for g in v.groups if ng.get(g.group) in a.data.bones and g.weight > 0}
+            s_ = sum(t.values())
+            if s_:
+                we[u[k + v.index]] = t.get(H["head"], 0) / s_
+                otro[u[k + v.index]] = sum(x for n, x in t.items() if n not in hum) / s_
+        k += len(o.data.vertices)
+    IS = {c: np.flatnonzero(Z["isla"] == c) for c in np.unique(Z["isla"])}
+    pel = [j for j in IS.values() if Z["pelo"][j].mean() > 0.5 and we[j].mean() + otro[j].mean() > 0.6]
+    if not pel:  # sin nombres que ayuden: piezas de la cabeza que nacen arriba y bajan del cuello
+        pel = [
+            j
+            for j in IS.values()
+            if we[j].mean() > 0.9 and pu[j, 2].max() > cab[2] + 0.05 * al and pu[j, 2].min() < cab[2] - 0.08 * al and len(j) > 7
+        ]
+    if not pel:
+        return [], False
+    todo = np.concatenate(pel)
+    if otro[todo].mean() > 0.3:
+        return [], True  # ya trae sus propios huesos
+    top = pu[todo, 2].max()
+    za = cab[2] + 0.42 * (top - cab[2])  # a la altura de las orejas: de ahi para arriba el pelo va pegado a la cabeza
+    cen = np.array([cab[0], np.median(pu[todo][pu[todo, 2] > za][:, 1]), 0]) if (pu[todo, 2] > za).any() else cab
+    G = []
+    for j in sorted(pel, key=lambda j: pu[j, 2].min() - 1e-4 * len(j)):
+        q = pu[j]
+        b = q[q[:, 2] < za]
+        lar = za - q[:, 2].min()
+        if len(b) < 4 or lar < 0.06 * al:
+            continue
+        if b[:, 1].max() < cen[1] and np.abs(b[:, 0] - cab[0]).min() < 0.035 * al and q[:, 2].min() > cab[2] - 0.01 * al:
+            continue  # flequillo: corto y delante de la cara, mejor quieto
+        for g in G:  # mechones encimados comparten cadena, asi no se atraviesan
+            d = np.array([np.linalg.norm(g["q"] - x, axis=1).min() for x in b[:: max(1, len(b) // 60)]])
+            if np.median(d) < 0.022 * al and abs(np.median(b[:, 0]) - np.median(g["q"][:, 0])) < 0.05 * al:
+                g["idx"] = np.r_[g["idx"], j]
+                break
+        else:
+            G.append(dict(idx=j, q=b))
+    usa = np.zeros(m, bool)
+    for g in G:
+        usa[g["idx"]] = True
+    for _ in range(2):  # la segunda vuelta es para lo que cuelga de un adorno
+        for j in sorted(IS.values(), key=len, reverse=True):  # adornos que cuelgan con el pelo (lazos, trenzas de cuerda)
+            if usa[j].any() or we[j].mean() < 0.9 or Z["pelo"][j].mean() > 0.5 or not G or pu[j, 2].min() > za:
+                continue
+            x = pu[j][:: max(1, len(j) // 40)]
+            if pu[j, 2].max() > za + 0.1 * al or (pu[j, 1].mean() < cen[1] and abs(pu[j, 0].mean() - cab[0]) < 0.06 * al):
+                continue  # la cara, el casco o los lentes no son pelo
+            d = [np.median([np.linalg.norm(g["q"] - y, axis=1).min() for y in x]) for g in G]
+            if min(d) < 0.015 * al:
+                g = G[int(np.argmin(d))]
+                g["idx"] = np.r_[g["idx"], j]
+                g["q"] = np.r_[g["q"], pu[j]]
+                usa[j] = True
+    R = []
+    for g in G:
+        q = pu[g["idx"]]
+        b = q[q[:, 2] < za]
+        lo = b[:, 2].min()
+        v = b[:, :2] - cen[:2]
+        an = np.unwrap(np.r_[np.arctan2(*(b[:, :2].mean(0) - cen[:2])[::-1]), np.arctan2(v[:, 1], v[:, 0])])[1:]
+        me = math.atan2(*(b[:, :2].mean(0) - cen[:2])[::-1])
+        an = (np.arctan2(v[:, 1], v[:, 0]) - me + math.pi) % (2 * math.pi) - math.pi
+        ancho = float(np.percentile(an, 95) - np.percentile(an, 5)) * float(np.median(np.linalg.norm(v, axis=1)))
+        nC = int(np.clip(round(ancho / (0.07 * al)), 1, 5))
+        nS = int(np.clip(round((za - lo) / (0.05 * al)), 2, 6))
+        ce = np.percentile(an, 5) + (np.arange(nC) + 0.5) / nC * np.ptp(np.percentile(an, [5, 95]))
+        zz = np.linspace(za, lo, nS + 1)
+        LI = []
+        for x in ce:
+            l_ = []
+            for z in zz:
+                d = np.abs(b[:, 2] - z) / (0.03 * al) + (np.abs(an - x) / max(np.ptp(ce) / max(nC - 1, 1), 0.2) if nC > 1 else 0)
+                e = np.argsort(d)[: max(4, len(b) // (4 * nC * nS))]
+                l_.append(np.r_[b[e, :2].mean(0), z])
+            l_ = np.array(l_)
+            l_[1:-1, :2] = (l_[:-2, :2] + 2 * l_[1:-1, :2] + l_[2:, :2]) / 4
+            LI.append(l_)
+        R.append(dict(idx=g["idx"], lineas=LI, ce=ce, me=me, cen=cen, zz=zz))
+    return [R, Z], False
+
+
+def poner_pelo(c, a, L, H):
+    """crea las cadenas del pelo y reparte sus pesos.   Solo cambia los puntos del pelo"""
+    from mathutils import Vector
+
+    r, ya = mechones(L, a, H)
+    if not r:
+        return 0, ya
+    R, Z = r
+    pu, u, m = Z["pu"], Z["u"], Z["m"]
+    n0 = 1
+    while "Pelo%d_1" % n0 in a.data.bones:
+        n0 += 1
+    c.view_layer.objects.active = a
+    vis = a.hide_get()
+    a.hide_set(False)
+    bpy.ops.object.mode_set(mode="EDIT")
+    I = a.matrix_world.inverted()
+    NOM = []
+    for t in R:
+        t["nom"] = []
+        for l in t["lineas"]:
+            pa = a.data.edit_bones[H["head"]]
+            nm = []
+            for i in range(len(l) - 1):
+                b = a.data.edit_bones.new("Pelo%d_%d" % (n0, i + 1))
+                b.head, b.tail, b.parent = I @ Vector(l[i]), I @ Vector(l[i + 1]), pa
+                pa = b
+                nm.append(b.name)
+            n0 += 1
+            t["nom"].append(nm)
+            NOM += nm
+    bpy.ops.object.mode_set(mode="OBJECT")
+    a.hide_set(vis)
+    for n in NOM:
+        a.data.bones[n]["vrm_fisica"] = "PELO"
+        a.data.bones[n].use_deform = True
+    idx = {n: i for i, n in enumerate(NOM)}
+    W = np.zeros((m, len(NOM)))
+    for t in R:
+        j = t["idx"]
+        q = pu[j]
+        zz = t["zz"]
+        y = np.clip((zz[0] - q[:, 2]) / (zz[0] - zz[-1]) * (len(zz) - 1), 0, len(zz) - 1)
+        k = np.clip(y / 0.6, 0, 1)
+        k = k * k * (3 - 2 * k)  # el nacimiento sigue en la cabeza
+        x = np.clip(y - 0.5, 0, len(zz) - 2)
+        i0 = np.minimum(np.floor(x).astype(int), len(zz) - 2)
+        f = x - i0
+        v = q[:, :2] - t["cen"][:2]
+        an = (np.arctan2(v[:, 1], v[:, 0]) - t["me"] + math.pi) % (2 * math.pi) - math.pi
+        ce = t["ce"]
+        g = np.interp(an, ce, np.arange(len(ce))) if len(ce) > 1 else np.zeros(len(j))
+        c0 = np.minimum(np.floor(g).astype(int), len(ce) - 1)
+        fc = g - c0
+        for dc, wc in ((0, 1 - fc), (1, fc)):
+            for ds, ws in ((0, 1 - f), (1, f)):
+                cc, ss = np.minimum(c0 + dc, len(ce) - 1), np.minimum(i0 + ds, len(zz) - 2)
+                for e in range(len(j)):
+                    W[j[e], idx[t["nom"][cc[e]][ss[e]]]] += k[e] * wc[e] * ws[e]
+    k = 0
+    for o in L:
+        n = len(o.data.vertices)
+        w = W[u[k : k + n]]
+        k += n
+        to = w.sum(1)
+        q = np.flatnonzero(to > 1e-3)
+        if not len(q):
+            continue
+        GR = {g.index: g for g in o.vertex_groups if g.name in a.data.bones}
+        for i in q.tolist():  # lo que ya habia se encoge para dejarle sitio
+            v = [(GR[g.group], g.weight) for g in o.data.vertices[i].groups if g.group in GR]
+            s_ = sum(x for _, x in v) or 1
+            for g, x in v:
+                g.add([i], x / s_ * (1 - float(to[i])), "REPLACE")
+        for b in np.flatnonzero(w.max(0) > 1e-3):
+            g = o.vertex_groups.new(name=NOM[b])
+            x = np.round(w[:, b], 3)
+            for val in np.unique(x[x > 0]):
+                g.add(np.flatnonzero(x == val).tolist(), float(val), "REPLACE")
+    c.view_layer.update()
+    return sum(len(t["nom"]) for t in R), False
+
+
 def crear_esqueleto(c, L, nombre):
     if c.object and c.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -6028,6 +6220,17 @@ class VU_ajustes(bpy.types.PropertyGroup):
     sat: FloatProperty(name="Saturación", default=1, min=0, max=2)
     con: FloatProperty(name="Contraste", default=1, min=0.5, max=2)
     tope: EnumProperty(name="Textura máxima", items=[(x, x, "") for x in ("1024", "2048", "4096", "8192")], default="4096")
+    ver_extra: BoolProperty(name="Opcionales", default=True)
+    extra_cara: BoolProperty(
+        name="Parpadeo y boca",
+        default=False,
+        description="Crea parpadeo, vocales, alegría y tristeza moviendo los párpados y labios que el modelo ya trae",
+    )
+    extra_pelo: BoolProperty(
+        name="Física en el pelo",
+        default=False,
+        description="Si el pelo está pegado a la cabeza, le crea huesos para que se mueva",
+    )
     parp_nuevo: BoolProperty(
         name="Inventar párpados si no tiene",
         default=False,
@@ -6660,6 +6863,82 @@ class VU_OT_cara(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class VU_OT_extras(bpy.types.Operator):
+    bl_idname = "vrm_uni.extras"
+    bl_label = "Agregar lo marcado"
+    bl_description = "Agrega al modelo solo lo que marcaste arriba. Se deshace con Ctrl+Z"
+    bl_options = {"UNDO"}
+
+    def execute(self, c):
+        s = c.scene.vrm_uni
+        T = []
+        for si, op in ((s.extra_cara, bpy.ops.vrm_uni.cara), (s.extra_pelo, bpy.ops.vrm_uni.pelo)):
+            if not si:
+                continue
+            s.informe = ""
+            try:
+                op()
+            except RuntimeError as e:  # un extra que no se puede no detiene a los demas
+                T.append("! " + str(e).replace("Error: ", "").strip())
+            if s.informe:
+                T.append(s.informe)
+        s.informe = "\n".join(T)
+        if not T:
+            self.report({"WARNING"}, traduce("Marca primero qué quieres agregar"))
+            return {"CANCELLED"}
+        self.report({"INFO"}, T[0].split("\n")[0])
+        return {"FINISHED"}
+
+
+class VU_OT_pelo(bpy.types.Operator):
+    bl_idname = "vrm_uni.pelo"
+    bl_label = "Agregar física al pelo"
+    bl_description = (
+        "Para modelos que ya traen huesos pero no en el pelo: le crea cadenas y reparte sus pesos. El resto no cambia"
+    )
+    bl_options = {"UNDO"}
+
+    def execute(self, c):
+        s = c.scene.vrm_uni
+        if c.object and c.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        try:
+            if not s.arm:
+                bpy.ops.vrm_uni.detectar()
+            H = analizar(s, ajustes(s)["huesos"])[1]
+            if "head" not in H:
+                raise Aviso(traduce("No encuentro la cabeza: revisa la lista de huesos"))
+            quitar_pose(c, s.arm)
+            q = s.arm.data.pose_position
+            s.arm.data.pose_position = "REST"
+            c.view_layer.update()
+            L = [o for o, k in mallas_de(s.arm) if o.type == "MESH" and k == "pesos"]
+            n, ya = poner_pelo(c, s.arm, L, H)
+            s.arm.data.pose_position = q
+        except Aviso as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        if not n:
+            self.report(
+                {"WARNING"},
+                (
+                    traduce("El pelo ya trae sus propios huesos: selecciónalos en Pose Mode y pulsa Pelo")
+                    if ya
+                    else traduce("No encontré pelo que cuelgue. Ayuda que el material se llame hair o pelo")
+                ),
+            )
+            s.informe = "! " + (
+                traduce("El pelo ya trae sus propios huesos: selecciónalos en Pose Mode y pulsa Pelo")
+                if ya
+                else traduce("No encontré pelo que cuelgue. Ayuda que el material se llame hair o pelo")
+            )
+            return {"CANCELLED"}
+        s.zonas.clear()
+        s.informe = traduce("Pelo con física: %d cadenas nuevas") % n
+        self.report({"INFO"}, s.informe)
+        return {"FINISHED"}
+
+
 class VU_OT_pesos(bpy.types.Operator):
     bl_idname = "vrm_uni.pesos"
     bl_label = "Recalcular pesos"
@@ -6821,6 +7100,20 @@ class VU_PT_panel(bpy.types.Panel):
             b.prop(s, p, icon="TRIA_DOWN" if getattr(s, p) else "TRIA_RIGHT", emboss=False)
             return b.column(align=True) if getattr(s, p) else None
 
+        b = sec("ver_extra") if s.arm else None
+        if b:
+            b.label(text=traduce("Apagado = el modelo sale tal como es"))
+            b.prop(s, "extra_cara")
+            f_ = b.column(align=True)
+            f_.enabled = s.extra_cara
+            for p in ("parp_nuevo", "boca_nueva"):
+                r = f_.row()
+                r.separator(factor=2)
+                r.prop(s, p)
+            b.prop(s, "extra_pelo")
+            f_ = b.column()
+            f_.enabled = s.extra_cara or s.extra_pelo
+            f_.operator("vrm_uni.extras", icon="ADD")
         b = sec("ver_huesos")
         if b:
             if not s.huesos:
@@ -6841,10 +7134,6 @@ class VU_PT_panel(bpy.types.Panel):
                 r.label(text=next(n for p, n, _ in PRE if p == e.name))
                 r.prop(e, "clave", text="")
             b.label(text=traduce("Las demás shape keys salen con su nombre"))
-            b.operator("vrm_uni.cara", icon="HIDE_OFF")
-            f_ = b.column(align=True)
-            f_.prop(s, "parp_nuevo")
-            f_.prop(s, "boca_nueva")
             b.operator("vrm_uni.pose_expresion", icon="POSE_HLT")
             b.operator("vrm_uni.hoja", icon="IMAGE_DATA")
         b = sec("ver_fis")
@@ -6929,6 +7218,8 @@ CL = (
     VU_OT_dae,
     VU_OT_esqueleto,
     VU_OT_cara,
+    VU_OT_extras,
+    VU_OT_pelo,
     VU_OT_pesos,
     VU_OT_exportar,
     VU_PT_panel,

@@ -37,7 +37,7 @@ You need Blender 4.2 or newer.
 |---|---|---|
 | 1 | **Open model** | Loads the file. Skip it if your model is already open. |
 | 2 | **Create skeleton** | Only shows up when the model has no bones. |
-| 3 | **Expressions > Create blink and mouth** | Only if your model has no expressions yet. |
+| 3 | **Optional extras** | Everything is off. Check only what you want to add, then press **Add what is checked**. |
 | 4 | **2. Check** | Lists what will be exported and runs the movement test. |
 | 5 | **3. Export VRM** | Saves the `.vrm`. Pick the version in **Format**, right below. |
 
@@ -68,12 +68,19 @@ It does not tell you if a pose looks natural, and it can miss stiff joints. Your
 
 ![Diagram of the decisions the add-on makes](docs/how-it-decides.png)
 
-Painted eyes and mouths are left alone. To try adding new ones, turn on **Add eyelids if it has none** or **Add a mouth if it has none** in Expressions, and check how they look.
+### Optional extras
+
+If your model does not have something, Model2VRM does not add it unless you ask. In **Optional extras** you can turn on:
+
+- **Blink and mouth:** moves the eyelids and lips the model already has. Below it, you can also try new eyelids or a new mouth for painted faces.
+- **Hair physics:** for models with bones whose hair is fixed to the head. It creates bone chains for the hanging hair and leaves the rest alone.
+
+Check how they look, and undo with Ctrl+Z if you do not like them.
 
 ## Known limits
 
 - Skeletons it creates have no finger bones.
-- Models that already have bones do not get new hair or skirt bones. You can still mark existing ones as physics.
+- Models that already have bones do not get new skirt or cape bones. You can still mark existing ones as physics.
 - Humanoids only: no four-legged characters.
 - Procedural materials, hair particles and simulations cannot be stored in a VRM. Bake them first.
 - Eyes painted on a curved surface stay still.

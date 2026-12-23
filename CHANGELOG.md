@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.0
+
+- New **Optional extras** section. Everything is off by default: the model stays as it is unless you ask.
+- Optional hair physics for models with bones whose hair is fixed to the head.
+
 ## 2.4.0
 
 - Movement test inside **2. Check**: bends the model in 8 poses and shows where it breaks.

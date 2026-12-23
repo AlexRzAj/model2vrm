@@ -37,7 +37,7 @@ Necesitas Blender 4.2 o más nuevo.
 |---|---|---|
 | 1 | **Abrir modelo** | Carga el archivo. Sáltalo si tu modelo ya está abierto. |
 | 2 | **Crear esqueleto** | Solo aparece cuando el modelo no trae huesos. |
-| 3 | **Expresiones > Crear parpadeo y boca** | Solo si tu modelo aún no tiene expresiones. |
+| 3 | **Opcionales** | Todo viene apagado. Marca solo lo que quieras agregar y pulsa **Agregar lo marcado**. |
 | 4 | **2. Revisar** | Dice qué se va a exportar y hace la prueba de movimiento. |
 | 5 | **3. Exportar VRM** | Guarda el `.vrm`. La versión se elige en **Formato**, justo debajo. |
 
@@ -68,12 +68,19 @@ No te dice si una pose se ve natural, y se le pueden escapar articulaciones ties
 
 ![Diagrama de las decisiones del add-on](docs/how-it-decides-es.png)
 
-Los ojos y bocas pintados no se tocan. Si quieres probar con unos nuevos, prende **Inventar párpados si no tiene** o **Inventar boca si no tiene** en Expresiones, y revisa cómo quedan.
+### Opcionales
+
+Si tu modelo no trae algo, Model2VRM no se lo agrega a menos que se lo pidas. En **Opcionales** puedes prender:
+
+- **Parpadeo y boca:** mueve los párpados y labios que el modelo ya trae. Debajo también puedes probar párpados o boca nuevos para caras pintadas.
+- **Física en el pelo:** para modelos con huesos cuyo pelo está fijo a la cabeza. Le crea cadenas al pelo que cuelga y no toca lo demás.
+
+Revisa cómo quedan y, si no te gustan, deshaz con Ctrl+Z.
 
 ## Límites conocidos
 
 - Los esqueletos que crea no tienen huesos en los dedos.
-- A los modelos que ya traen huesos no les agrega huesos nuevos de pelo o falda. Sí puedes marcar los que ya tengan como física.
+- A los modelos que ya traen huesos no les agrega huesos nuevos de falda o capa. Sí puedes marcar los que ya tengan como física.
 - Solo humanoides: nada de cuatro patas.
 - Los materiales procedurales, las partículas de pelo y las simulaciones no caben en un VRM. Hornéalos antes.
 - Los ojos pintados sobre una superficie curva se quedan fijos.
