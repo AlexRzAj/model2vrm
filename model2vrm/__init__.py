@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 11, 0),
+    "version": (2, 12, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,11 +29,15 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.11"
+MARCA = "model2vrm 2.12"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Parpadeo: no, pero su hoja trae ojos cerrados": "Blink: no, but its face sheet has closed eyes",
+    "Boca: no, pero su hoja trae bocas dibujadas": "Mouth: no, but its face sheet has mouths",
+    "Crea el parpadeo moviendo los párpados que el modelo ya trae, o con los ojos cerrados de su hoja de dibujos": "Creates the blink by moving the eyelids the model already has, or with the closed eyes in its face sheet",
+    "Crea vocales, alegría y tristeza moviendo los labios que el modelo ya trae, o con las bocas de su hoja de dibujos": "Creates vowels, joy and sorrow by moving the lips the model already has, or with the mouths in its face sheet",
     "Física: %d grupos en Spring Bone": "Physics: %d groups in Spring Bone",
     "Física: ya estaba en Spring Bone": "Physics: already in Spring Bone",
     "Física: este modelo no tiene": "Physics: this model has none",
@@ -82,8 +86,9 @@ EN = {
     "%s (%d mil)": "%s (%d thousand)",
     "Opcionales": "Optional extras",
     "Apagado = el modelo sale tal como es": "Off = the model stays as it is",
-    "Parpadeo y boca": "Blink and mouth",
-    "Crea parpadeo, vocales, alegría y tristeza moviendo los párpados y labios que el modelo ya trae": "Creates blink, vowels, joy and sorrow by moving the eyelids and lips the model already has",
+    "Parpadeo": "Blink",
+    "Boca": "Mouth",
+    "Ojos %d": "Eyes %d",
     "Física en el pelo": "Hair physics",
     "Si el pelo está pegado a la cabeza, le crea huesos para que se mueva": "If the hair is fixed to the head, creates bones so it can move",
     "Agregar lo marcado": "Add what is checked",
@@ -870,7 +875,11 @@ PRE = [
     ("u", "U", "u ou vrcvou mouthu fclmthu う bocau"),
     ("e", "E", "e ee eh vrcve mouthe fclmthe え bocae"),
     ("o", "O", "o oh vrcvoh moutho fclmtho お bocao"),
-    ("blink", "Blink", "blink eyesclosed eyeclose eyesclose closeeyes parpadeo fcleyeclose vrcblink まばたき ojoscerrados"),
+    (
+        "blink",
+        "Blink",
+        "blink eyesclosed eyeclose eyesclose closeeyes parpadeo cerrado ojoscerrados fcleyeclose vrcblink まばたき",
+    ),
     ("blink_l", "Blink_L", "blinkl blinkleft eyeblinkleft winkl winkleft leftblink fcleyeclosel ウィンク guinoizq"),
     ("blink_r", "Blink_R", "blinkr blinkright eyeblinkright winkr winkright rightblink fcleyecloser ウィンク右 guinoder"),
     ("joy", "Joy", "joy happy smile feliz alegria alegre fclalljoy 笑い"),
@@ -3128,6 +3137,13 @@ def es_pelo(t):
     )
 
 
+def es_cara(o):
+    """la malla es de la cara (ojos, boca, cejas...) segun sus nombres"""
+    t = " ".join([o.name] + [q.name for q in o.data.materials if q])
+    r = r"(?<![a-z])(face|mouth|boca|cara|eye|ojo|pupil|iris|brow|ceja|lash|teeth|diente|tongue|lengua)"
+    return bool(re.search(r, t, re.I)) and not es_pelo(o.name) and not any(q and es_pelo(q.name) for q in o.data.materials)
+
+
 def nube(L, paso=None, tope=400000, pelo=True, fuera=None):
     """puntos repartidos por la superficie de las mallas (coordenadas del mundo)"""
     T = []
@@ -5200,12 +5216,16 @@ def mechones(L, a, H):
     al, pu, u, m = Z["H"], Z["pu"], Z["u"], Z["m"]
     M = np.array(a.matrix_world)
     cab = (M @ [*a.data.bones[H["head"]].head_local, 1])[:3]
+    nom = {}  # que dice el nombre de la malla de cada punto
     we = np.zeros(m)  # cuanto sigue cada punto a la cabeza, y si ya lo mueve otro hueso suelto
     otro = np.zeros(m)
     hum = set(H.values())
     k = 0
     for o in L:
         ng = {g.index: g.name for g in o.vertex_groups}
+        t = {"cara"} if es_cara(o) else set()
+        for i in range(k, k + len(o.data.vertices)):
+            nom.setdefault(u[i], set()).update(t)
         for v in o.data.vertices:
             t = {ng[g.group]: g.weight for g in v.groups if ng.get(g.group) in a.data.bones and g.weight > 0}
             s_ = sum(t.values())
@@ -5215,6 +5235,7 @@ def mechones(L, a, H):
         k += len(o.data.vertices)
     IS = {c: np.flatnonzero(Z["isla"] == c) for c in np.unique(Z["isla"])}
     pel = [j for j in IS.values() if Z["pelo"][j].mean() > 0.5 and we[j].mean() + otro[j].mean() > 0.6]
+    pel = [j[Z["pelo"][j]] for j in pel]  # si la cara esta pegada al pelo en algun punto, solo cuenta el pelo
     if not pel:  # sin nombres que ayuden: piezas de la cabeza que nacen arriba y bajan del cuello
         pel = [
             j
@@ -5252,6 +5273,10 @@ def mechones(L, a, H):
         for j in sorted(IS.values(), key=len, reverse=True):  # adornos que cuelgan con el pelo (lazos, trenzas de cuerda)
             if usa[j].any() or we[j].mean() < 0.9 or Z["pelo"][j].mean() > 0.5 or not G or pu[j, 2].min() > za:
                 continue
+            if sum(bool(nom.get(i)) for i in j.tolist()) > 0.5 * len(j) or (
+                pu[j, 0].min() < cab[0] - 0.02 * al < cab[0] + 0.02 * al < pu[j, 0].max() and pu[j, 1].min() < cen[1]
+            ):
+                continue  # la boca, los ojos o media cara: cruzan el centro por delante
             x = pu[j][:: max(1, len(j) // 40)]
             if pu[j, 2].max() > za + 0.1 * al or (pu[j, 1].mean() < cen[1] and abs(pu[j, 0].mean() - cab[0]) < 0.06 * al):
                 continue  # la cara, el casco o los lentes no son pelo
@@ -5353,6 +5378,8 @@ def poner_pelo(c, a, L, H):
         n = len(o.data.vertices)
         w = W[u[k : k + n]]
         k += n
+        if es_cara(o):
+            continue
         to = w.sum(1)
         q = np.flatnonzero(to > 1e-3)
         if not len(q):
@@ -5651,10 +5678,120 @@ def liso(x):
     return x * x * (3 - 2 * x)
 
 
-def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
+def casillas_de_cara(I, op, U, X, nc, nf, c0, f0):
+    """hojas donde cada casilla es la cara completa -> {gesto: casilla}, o None si no es de ese tipo
+    U, X: UV (v hacia abajo) y posicion de cada esquina de la malla"""
+    h_, w_ = op.shape
+    ch, cw = h_ // nf, w_ // nc
+    st = max(1, round(max(ch, cw) / 260))
+    lo, hi = U.min(0), U.max(0)
+    x0, x1 = int((lo[0] * nc - c0) * cw), int((hi[0] * nc - c0) * cw)
+    y0, y1 = int((lo[1] * nf - f0) * ch), int((hi[1] * nf - f0) * ch)
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(cw, x1), min(ch, y1)
+    if x1 - x0 < 0.3 * cw or y1 - y0 < 8:
+        return None
+    T = []
+    for f in range(nf):
+        for c in range(nc):
+            q = I[f * ch + y0 : f * ch + y1 : st, c * cw + x0 : c * cw + x1 : st]
+            T.append(q if q.size and (q[..., 3] > 0.5).mean() > 0.35 else None)
+    van = [i for i, t in enumerate(T) if t is not None]
+    b = f0 * nc + c0
+    if len(van) < 3 or b not in van:
+        return None
+    S = np.stack([T[i] for i in van])
+    A = S[..., 3] > 0.5
+    med = np.median(S, 0)
+    # las casillas son la misma cara con pocos cambios
+    if np.mean(np.abs(S - med).max(-1) > 0.12) > 0.22 or (med[..., 3] > 0.5).mean() < 0.45:
+        return None
+    R = {}
+    H, W = A.shape[1:]
+    # ojos: huecos transparentes por donde se ve la pupila
+    hu = np.zeros(A.shape, bool)
+    for k in range(len(van)):
+        for z in _manchas(~A[k]):
+            if z[:, 0].min() > 0 and z[:, 1].min() > 0 and z[:, 0].max() < H - 1 and z[:, 1].max() < W - 1 and len(z) > 6:
+                hu[k][z[:, 0], z[:, 1]] = True
+    mx = W / 2
+    ar = np.stack([hu[:, :, : int(mx)].sum((1, 2)), hu[:, :, int(mx) :].sum((1, 2))], 1).astype(float)
+    re_ = np.median(ar, 0)
+    if re_.min() > 0.012 * H * W:
+        n = ar / re_
+        inv = np.cov(U[:, 0], X[:, 0])[0, 1] < 0  # si la hoja esta en espejo sobre la cara
+        iz, de = (n[:, 0], n[:, 1]) if inv else (n[:, 1], n[:, 0])  # la izquierda del personaje esta a la derecha del dibujo
+        for g, m in (
+            ("blink", (iz < 0.2) & (de < 0.2)),
+            ("blink_l", (iz < 0.2) & (de > 0.6)),
+            ("blink_r", (de < 0.2) & (iz > 0.6)),
+        ):
+            if m.any():
+                R[g] = van[int(np.flatnonzero(m)[0])]
+        return R
+    # boca: la zona de abajo que cambia entre casillas
+    di = (np.abs(S[..., :3] - med[..., :3]).max(-1) > 0.16) & A
+    zo = di.any(0)
+    zo[:, : int(0.2 * W)] = zo[:, int(0.8 * W) :] = False
+    if zo.sum() < 6:
+        return R
+    f_, c_ = np.nonzero(zo)
+    caja = slice(f_.min(), f_.max() + 1), slice(c_.min(), c_.max() + 1)
+    E = []
+    for k in range(len(van)):
+        z = max(_manchas(di[k][caja]), key=len, default=np.zeros((0, 2), int))
+        al, an = (np.ptp(z[:, 0]) + 1, np.ptp(z[:, 1]) + 1) if len(z) else (0, 1)
+        E.append((len(z) / max(1, zo.sum()), al / an, al, z))
+    ab = [k for k, e in enumerate(E) if e[1] > 0.6 and e[0] > 0.15 and e[2] > 0.05 * H]
+    if ab:  # la boca esta donde se abre: lo demas que cambie (lagrimas, curitas) no cuenta para la sonrisa
+        z = E[max(ab, key=lambda k: E[k][0])][3] + [caja[0].start, caja[1].start]
+        a_, b_ = z.min(0), z.max(0)
+        m_ = max(b_ - a_)
+        ce = (a_ + b_) / 2
+        caja = (
+            slice(max(0, int(ce[0] - 0.9 * m_)), int(ce[0] + 0.9 * m_) + 1),
+            slice(max(0, int(ce[1] - 1.5 * m_)), int(ce[1] + 1.5 * m_) + 1),
+        )
+    for k in range(len(van)):
+        q = S[k][caja]
+        os_ = np.argwhere((q[..., :3].max(-1) < 0.45) & (q[..., 3] > 0.5))
+        cu = 0.0
+        if len(os_) > 5 and np.ptp(os_[:, 1]) > 4:
+            x = os_[:, 1]
+            ce = np.abs(x - x.mean()) < 0.18 * np.ptp(x)
+            ex = np.abs(x - (x.min() + x.max()) / 2) > 0.36 * np.ptp(x)
+            cu = float(os_[ce][:, 0].mean() - os_[ex][:, 0].mean()) if ce.any() and ex.any() else 0.0
+        E[k] = (*E[k][:3], cu)
+    if ab:
+        a = max(ab, key=lambda k: E[k][0])
+        o = max(ab, key=lambda k: E[k][1])
+        ch_ = min(ab, key=lambda k: E[k][0])
+        R.update(a=van[a], i=van[ch_], u=van[ch_], e=van[a], o=van[o])
+    ce = [k for k in range(len(van)) if k not in ab]
+    if ce:
+        s_ = max(ce, key=lambda k: E[k][3])
+        if E[s_][3] > 0.02 * H and E[s_][3] > np.median([E[k][3] for k in ce]) + 0.015 * H:
+            R["joy"] = van[s_]
+    print("HOJA de caras", nc, "x", nf, R, "curva", [round(e[3], 1) for e in E], "alto", H)
+    return R
+
+
+def hojas_de_cara(L, Z, P, ca, x0, hc, H, a, quiero=("ojos", "boca"), ver=False):
     """ojos y bocas que vienen dibujados en una hoja con transparencia: arma los controladores y elige que dibujo es cada gesto"""
     C = []
     k = 0
+    uso = {}  # {imagen: [cajas de UV de cada malla y material]}: una hoja que tambien viste al resto del cuerpo no es de gestos
+    for o in L:
+        if not o.data.uv_layers:
+            continue
+        x = next((x for x in o.data.uv_layers if x.active_render), o.data.uv_layers[0])
+        q = np.empty(len(o.data.loops) * 2, np.float32)
+        x.uv.foreach_get("vector", q)
+        q = q.reshape(-1, 2)
+        for mi, sl in enumerate(o.material_slots):
+            im = mirar_material(sl.material, False)["img"] if sl.material else None
+            lo = [l for p in o.data.polygons if p.material_index == mi for l in p.loop_indices] if im else []
+            if lo:
+                uso.setdefault(im.name, []).append((q[lo].min(0), q[lo].max(0), o.name))
     for o in L:
         me = o.data
         u = Z["u"][k : k + len(me.vertices)]
@@ -5699,24 +5836,74 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
                 if min(t) < 0.02 or (t[0] > 0.6 and t[1] > 0.6):
                     continue
 
-                def cortes(eje, tam):
+                def cortes(eje, tam, a0, a1):
                     b = max(1, int(round(1 / tam)))
                     n = op.shape[eje]
                     f = op.mean(1 - eje)
+                    X = [k_ for k_ in range(max(1, min(b - 2, int(0.6 / tam))), b + 2) if k_ * tam < 1.12]
+                    # el pedazo que usa la malla cabe entero en una casilla
+                    X = [k_ for k_ in X if math.floor(a0 * k_ + 0.06) == math.floor(a1 * k_ - 0.06)] or X or [1]
+
+                    def igual(k_):  # las casillas de una hoja se parecen entre si
+                        if k_ < 2:
+                            return 1.0
+                        w = n // k_
+                        ch = np.take(I, np.arange(0, w * k_, max(1, w // 48)), axis=eje)
+                        ch = ch[:: max(1, h_ // 64)] if eje == 1 else ch[:, :: max(1, w_ // 64)]
+                        ch = ch if eje == 1 else ch.swapaxes(0, 1)
+                        m_ = ch.shape[1] // k_
+                        T_ = np.stack([ch[:, i * m_ : (i + 1) * m_] for i in range(k_)])
+                        return float(np.abs(T_ - np.median(T_, 0)).mean())
+
                     return min(
-                        (max(1, b + d) for d in (0, -1, 1, -2) if b + d >= 1),
+                        X,
                         key=lambda k_: (
                             round(np.mean([f[min(n - 1, int(round(n * i / k_)))] for i in range(1, k_)]) if k_ > 1 else 0, 2),
+                            round(igual(k_), 2),
                             abs(k_ - 1 / tam),
                         ),
                     )
 
-                nc, nf = cortes(1, t[0]), cortes(0, t[1])
+                h_, w_ = op.shape
+                nc, nf = cortes(1, t[0], lo[0], hi[0]), cortes(0, t[1], lo[1], hi[1])
                 if nc * nf < 3 or nc * nf > 64:
                     continue
-                h_, w_ = op.shape
                 ce = (lo + hi) / 2
                 c0, f0 = int(math.floor(ce[0] * nc)), int(math.floor(ce[1] * nf))
+                if (
+                    math.floor(lo[0] * nc + 0.12) != c0
+                    or math.floor(hi[0] * nc - 0.12) != c0
+                    or math.floor(lo[1] * nf + 0.12) != f0
+                    or math.floor(hi[1] * nf - 0.12) != f0
+                ):
+                    continue  # la malla usa pedazos de varias casillas: no es una hoja de gestos
+                otras = {
+                    n
+                    for a_, b_, n in uso.get(im.name, [])
+                    if n != o.name and (b_[0] - a_[0] > 1.25 / nc or b_[1] - a_[1] > 1.25 / nf)
+                }
+                if otras or len({n for _a, _b, n in uso.get(im.name, [])}) > 8:
+                    continue  # esta imagen tambien es la textura de otras partes
+                cu = casillas_de_cara(I, op, U, np.array([P[u[v]] for p in ps for v in p.vertices]), nc, nf, c0, f0)
+                if cu is not None:
+                    C.append(
+                        dict(
+                            o=o,
+                            m=m,
+                            ps=[p.index for p in ps],
+                            lado=lado[0],
+                            nc=nc,
+                            nf=nf,
+                            base=(f0, c0),
+                            D=[],
+                            cara=cu,
+                            ancho=float(np.ptp([P[u[v]][0] for p in ps for v in p.vertices])),
+                            pos=np.mean([P[u[v]] for p in ps for v in p.vertices], axis=0),
+                            im=im,
+                            uv=uv.name,
+                        )
+                    )
+                    continue
                 D = []
                 for f in range(nf):
                     for c in range(nc):
@@ -5724,12 +5911,13 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
                         b = op[s_]
                         g = I[s_]
                         # solo la mancha principal (la sombrita bajo la boca no cuenta)
-                        M_ = [z for z in _manchas(b[::2, ::2])]
+                        st = max(2, round(max(b.shape) / 110))  # hojas enormes: con una de cada tantas basta
+                        M_ = [z for z in _manchas(b[::st, ::st])]
                         z = max(M_, key=len, default=np.zeros((0, 2), int))
                         if len(z) < 6:
                             D.append(None)
                             continue
-                        z = z * 2
+                        z = z * st
                         al, an = np.ptp(z[:, 0]) / b.shape[0], np.ptp(z[:, 1]) / b.shape[1]
                         px = g[z[:, 0], z[:, 1], :3]
                         hh, ss, vv = _hsv(px)
@@ -5740,7 +5928,7 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
                             dict(
                                 al=al,
                                 an=an,
-                                area=len(z) * 4 / b.size,
+                                area=len(z) * st * st / b.size,
                                 curva=(cen - ext) / b.shape[0],
                                 blanco=float(((ss < 0.15) & (vv > 0.8)).mean()),
                                 oscuro=float((vv < 0.3).mean()),
@@ -5764,6 +5952,8 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
                         uv=uv.name,
                     )
                 )
+    CU = sorted((c for c in C if "cara" in c), key=lambda c: -c["ancho"])
+    C = [c for c in C if "cara" not in c]
     ojL = next((c for c in C if c["lado"] == "left"), None)
     ojR = next((c for c in C if c["lado"] == "right" and ojL and abs(c["pos"][2] - ojL["pos"][2]) < 0.02 * H), None)
     bo = next((c for c in C if c["lado"] == "centro" and (not ojL or c["pos"][2] < ojL["pos"][2] - 0.01 * H)), None)
@@ -5771,6 +5961,9 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
     info = []
 
     def armar(c, nom):
+        c["nom"] = nom
+        if ver:
+            return
         px, py = c["im"].size[0] / c["nc"], c["im"].size[1] / c["nf"]
         f0, c0 = c["base"]
         me = c["o"].data
@@ -5783,9 +5976,7 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
         a[nom] = f0 * c["nc"] + c0
         c["nom"] = nom
 
-    if ojL and ojR:
-        for c, n in ((ojL, traduce("Ojo izq")), (ojR, traduce("Ojo der"))):
-            armar(c, n)
+    if ojL and ojR and "ojos" in quiero:
 
         def elige(c):
             D = c["D"]
@@ -5799,14 +5990,32 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a):
                     R["joy"] = ri
             return R
 
-        for c, l in ((ojL, "blink_l"), (ojR, "blink_r")):
-            for k_, i in elige(c).items():
+        el = [elige(c) for c in (ojL, ojR)]
+        if all("blink" in x for x in el):  # sin un ojo cerrado en la hoja no hay nada que elegir: se deja como esta
+            for c, n in ((ojL, traduce("Ojo izq")), (ojR, traduce("Ojo der"))):
+                armar(c, n)
+        else:
+            el = [{}, {}]
+        for c, l, x in ((ojL, "blink_l", el[0]), (ojR, "blink_r", el[1])):
+            for k_, i in x.items():
                 n = "%s %d" % (c["nom"], i + 1)
                 if k_ == "blink":
                     E[l] = [n]
                 E.setdefault(k_, []).append(n)
-        info.append(traduce("ojos con sus propios dibujos"))
-    if bo:
+        if "blink" in E:
+            info.append(traduce("ojos con sus propios dibujos"))
+    # hojas donde cada casilla es la cara entera: una malla para los ojos y otra para la boca, o una sola
+    for q, ks in (("ojos", ("blink", "blink_l", "blink_r")), ("boca", ("a", "i", "u", "e", "o", "joy", "sorrow"))):
+        c = next((c for c in CU if any(k_ in c["cara"] for k_ in ks)), None)
+        if not c or q not in quiero or any(k_ in E for k_ in ks[:1]):
+            continue
+        if "nom" not in c:
+            armar(c, traduce("Ojos %d" if q == "ojos" else "Boca %d")[:-3])
+        for k_ in ks:
+            if k_ in c["cara"]:
+                E.setdefault(k_, []).append("%s %d" % (c["nom"], c["cara"][k_] + 1))
+        info.append(traduce("ojos con sus propios dibujos") if q == "ojos" else traduce("boca con sus propios dibujos"))
+    if bo and "boca" in quiero and "a" not in E and len([d for d in bo["D"] if d]) > 2:
         armar(bo, traduce("Boca %d")[:-3])
         D = bo["D"]
         n = lambda i: traduce("Boca %d") % (i + 1)
@@ -5916,10 +6125,20 @@ def _crear_cara(c, a, L, ver=False):
         k += len(o.data.vertices)
     if ca.sum() < 20:
         raise Aviso(traduce("Ninguna malla sigue a la cabeza: faltan pesos"))
-    HE, info = hojas_de_cara(L, Z, P, ca, hc[0], hc, H, a)
-    if HE and ver:
-        return dict(parpados="blink" in HE, labios="a" in HE)
-    if HE:
+    pro = c.scene.vrm_uni
+    qu = [
+        q
+        for q, si in (("ojos", pro.extra_parp or ver), ("boca", pro.extra_boca or ver))
+        if si and not ya & {dict(ojos="blink", boca="a")[q]}
+    ]
+    if "ojos" not in qu:
+        ya |= {"blink", "blink_l", "blink_r"}
+    if "boca" not in qu:
+        ya |= {"a", "i", "u", "e", "o"}
+    HE, info = hojas_de_cara(L, Z, P, ca, hc[0], hc, H, a, qu, ver)
+    if ver:
+        ya |= set(HE)
+    elif HE:
         a["vrm_cara"] = json.dumps(HE)
         Z = piezas(L)
         ya |= set(HE)
@@ -6572,7 +6791,11 @@ def _crear_cara(c, a, L, ver=False):
                 )
             info.append(traduce("boca nueva encima de la pintada"))
     if ver:
-        return dict(parpados=any(k_.lower().startswith("blink") for k_ in D), labios="A" in D)
+        return dict(
+            parpados="blink" in HE or any(k_.lower().startswith("blink") for k_ in D),
+            labios="a" in HE or "A" in D,
+            hoja=[k_ for k_, g in (("parp", "blink"), ("boca", "a")) if g in HE],
+        )
     # ------------------------------------------------ escribir shape keys y mallas nuevas
     Ri = R.T
     k = 0
@@ -6974,10 +7197,15 @@ class VU_ajustes(bpy.types.PropertyGroup):
     con: FloatProperty(name="Contraste", default=1, min=0.5, max=2)
     tope: EnumProperty(name="Textura máxima", items=[(x, x, "") for x in ("1024", "2048", "4096", "8192")], default="4096")
     ver_extra: BoolProperty(name="Opcionales", default=True)
-    extra_cara: BoolProperty(
-        name="Parpadeo y boca",
+    extra_parp: BoolProperty(
+        name="Parpadeo",
         default=False,
-        description="Crea parpadeo, vocales, alegría y tristeza moviendo los párpados y labios que el modelo ya trae",
+        description="Crea el parpadeo moviendo los párpados que el modelo ya trae, o con los ojos cerrados de su hoja de dibujos",
+    )
+    extra_boca: BoolProperty(
+        name="Boca",
+        default=False,
+        description="Crea vocales, alegría y tristeza moviendo los labios que el modelo ya trae, o con las bocas de su hoja de dibujos",
     )
     extra_pelo: BoolProperty(
         name="Física en el pelo",
@@ -7441,13 +7669,18 @@ def ver_que_trae(c, s, L, H, pad, cand, todo=False):
             AVISOS[:] = av
         for q, k in (("parp", "parpados"), ("boca", "labios")):
             if q not in R:
-                R[q] = ["mueve" if g[k] else "dibujo", ""] if k in g else ["nose", ""]
-        cara = ["mueve" if g.get(k) else "dibujo" if k in g else "nose" for k in ("parpados", "labios")]
+                R[q] = ["hoja" if q in g.get("hoja", []) else "mueve" if g[k] else "dibujo", ""] if k in g else ["nose", ""]
+        cara = [
+            "hoja" if q in g.get("hoja", []) else "mueve" if g.get(k) else "dibujo" if k in g else "nose"
+            for q, k in (("parp", "parpados"), ("boca", "labios"))
+        ]
     F, _ = fisicas(s.arm, cand, pad, H, s.fis_auto)
     R["pelo"] = ["si", str(len(F["PELO"]))] if F.get("PELO") else ["no", ""]
     s.trae = json.dumps(dict(R, firma=firma, cara=cara))
-    if R["parp"][0] == R["boca"][0] == "si":
-        s.extra_cara = False
+    if R["parp"][0] == "si":
+        s.extra_parp = False
+    if R["boca"][0] == "si":
+        s.extra_boca = False
     if R["pelo"][0] == "si":
         s.extra_pelo = False
 
@@ -7457,6 +7690,7 @@ TRAE = {
         "si": ("Parpadeo: ya tiene (%s)", "CHECKMARK"),
         "puesto": ("Parpadeo: agregado (%s)", "CHECKMARK"),
         "mueve": ("Parpadeo: no, pero tiene párpados para moverlos", "ADD"),
+        "hoja": ("Parpadeo: no, pero su hoja trae ojos cerrados", "ADD"),
         "dibujo": ("Parpadeo: no, y no trae párpados", "X"),
         "nose": ("Parpadeo: no. Pulsa Revisar para ver si tiene párpados", "QUESTION"),
     },
@@ -7464,6 +7698,7 @@ TRAE = {
         "si": ("Boca: ya tiene (%s)", "CHECKMARK"),
         "puesto": ("Boca: agregada (%s)", "CHECKMARK"),
         "mueve": ("Boca: no, pero tiene labios para moverlos", "ADD"),
+        "hoja": ("Boca: no, pero su hoja trae bocas dibujadas", "ADD"),
         "dibujo": ("Boca: no, es solo un dibujo", "X"),
         "nose": ("Boca: no. Pulsa Revisar para ver si tiene labios", "QUESTION"),
     },
@@ -8382,7 +8617,7 @@ class VU_OT_extras(bpy.types.Operator):
     def execute(self, c):
         s = c.scene.vrm_uni
         T = []
-        for si, op in ((s.extra_cara, bpy.ops.vrm_uni.cara), (s.extra_pelo, bpy.ops.vrm_uni.pelo)):
+        for si, op in ((s.extra_parp or s.extra_boca, bpy.ops.vrm_uni.cara), (s.extra_pelo, bpy.ops.vrm_uni.pelo)):
             if not si:
                 continue
             s.informe = ""
@@ -8753,21 +8988,20 @@ class VU_PT_panel(bpy.types.Panel):
             est = {q: R[q][0] for q in TRAE if q in R}
             b.separator()
             b.label(text=traduce("Apagado = el modelo sale tal como es"))
-            f_ = b.column()
-            f_.enabled = not (est.get("parp") == est.get("boca") == "si")
-            f_.prop(s, "extra_cara")
-            for p, q in (("parp_nuevo", "parp"), ("boca_nueva", "boca")):  # inventar solo donde no hay nada propio
-                if est.get(q) in ("si", "mueve"):
-                    continue
-                r = b.row()
-                r.enabled = s.extra_cara
-                r.separator(factor=2)
-                r.prop(s, p)
+            for p, q, inv in (("extra_parp", "parp", "parp_nuevo"), ("extra_boca", "boca", "boca_nueva")):
+                f_ = b.column()
+                f_.enabled = est.get(q) != "si"
+                f_.prop(s, p)
+                if est.get(q) in ("dibujo", "nose", "puesto"):  # inventar solo donde no hay nada propio
+                    r = b.row()
+                    r.enabled = getattr(s, p)
+                    r.separator(factor=2)
+                    r.prop(s, inv)
             f_ = b.column()
             f_.enabled = est.get("pelo") != "si"
             f_.prop(s, "extra_pelo")
             f_ = b.column()
-            f_.enabled = s.extra_cara or s.extra_pelo
+            f_.enabled = s.extra_parp or s.extra_boca or s.extra_pelo
             f_.operator("vrm_uni.extras", icon="ADD")
         b = sec("ver_huesos")
         if b:

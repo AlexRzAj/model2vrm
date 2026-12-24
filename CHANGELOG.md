@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.12.0
+
+- **Blink and mouth are now two separate options**, each with its own "make new ones" box, which only appears when the model has nothing of its own.
+- **Face sheets**: when a texture has the whole face drawn several times, the closed eyes, winks and open mouth in it are used for blink and talking.
+- Fixed: a texture shared by many parts could be taken for a face sheet, which broke the face. Detecting a model no longer changes it.
+- Fixed: hair physics could take part of the face with it.
+- `Cerrado` and `Ojos cerrados` are recognized as blink.
+- Detection is much faster on models with very large textures.
+
 ## 2.11.0
 
 - **Less hair clipping**: the torso and shoulders now get collision spheres that follow the clothes, so long hair rests on them instead of going through.
