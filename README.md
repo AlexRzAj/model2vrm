@@ -52,6 +52,10 @@ Each body area gets **good**, **check** or **bad**. Press **Show** and Blender p
 
 If something fails, **Fix what can be fixed** corrects the weights, tests again and keeps only the changes that help. The shape of the model does not change, and Ctrl+Z undoes it.
 
+### Together with VRM format
+
+After exporting, **Open the VRM in Blender** shows the result in its own scene. If you have the [VRM format](https://extensions.blender.org/add-ons/vrm/) extension, the bones, expressions, physics and materials of the VRM can then be edited in its panels, and **Check with VRM format** runs its own check. It is optional: Model2VRM exports without it.
+
 It finds:
 
 - cloth or skin that stretches too much,

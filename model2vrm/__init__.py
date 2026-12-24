@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 8, 0),
+    "version": (2, 9, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,11 +29,22 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.8"
+MARCA = "model2vrm 2.9"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Abrir el VRM en Blender": "Open the VRM in Blender",
+    "Abrir el VRM 1.0": "Open the VRM 1.0",
+    "Volver a mi modelo": "Back to my model",
+    "Revisar con VRM format": "Check with VRM format",
+    "Abre el VRM exportado en una escena aparte, sin tocar tu modelo. Con la extensión VRM format instalada quedan editables los huesos, expresiones, física y materiales del VRM": "Opens the exported VRM in its own scene, without touching your model. With the VRM format extension installed, the bones, expressions, physics and materials of the VRM can be edited",
+    "Regresa a la escena de tu modelo. La del VRM se queda guardada en el archivo": "Goes back to the scene of your model. The VRM scene stays in the file",
+    "No encuentro el VRM. Expórtalo otra vez": "Cannot find the VRM. Export it again",
+    "No se pudo abrir el VRM: %s": "Could not open the VRM: %s",
+    "Ya no existe la escena de tu modelo": "The scene of your model no longer exists",
+    "Este es el VRM exportado. Sus huesos, expresiones y física se editan en los paneles de VRM format": "This is the exported VRM. Edit its bones, expressions and physics in the VRM format panels",
+    "Este es el VRM exportado, solo para verlo. Para editar sus datos instala la extensión VRM format": "This is the exported VRM, for viewing only. To edit its data install the VRM format extension",
     "Arreglar lo que se pueda": "Fix what can be fixed",
     "Corrige los pesos donde la revisión encontró fallas y vuelve a probar. Solo deja los cambios que mejoran. No cambia la forma del modelo. Se deshace con Ctrl+Z": "Corrects the weights where the check found problems and tests again. Keeps only the changes that help. Does not change the shape of the model. Undo with Ctrl+Z",
     "%d puntos de %s no siguen a ningún hueso del cuerpo. Pulsa Arreglar": "%d points of %s do not follow any body bone. Press Fix",
@@ -6812,6 +6823,9 @@ class VU_ajustes(bpy.types.PropertyGroup):
     informe: StringProperty()
     zonas: CollectionProperty(type=VU_zona)
     arreglable: BoolProperty()
+    ultimo: StringProperty()
+    ultimo1: StringProperty()
+    origen: StringProperty()
 
 
 def ajustes(s):
@@ -7951,8 +7965,81 @@ class VU_OT_exportar(bpy.types.Operator, ExportHelper):
         finally:
             if c.window:
                 c.window.cursor_set("DEFAULT")
+        s.ultimo = ruta
+        s.ultimo1 = os.path.splitext(ruta)[0] + "_vrm1.vrm" if s.formato == "AMBOS" else ""
         s.informe = "\n".join([traduce("LISTO: ") + t] + ["! " + a for a in av])
         self.report({"INFO"}, traduce("VRM listo: ") + t)
+        return {"FINISHED"}
+
+
+# =============================== VRM FORMAT ===============================
+def hay_vrm_format():
+    """la extension VRM format (extensions.blender.org/add-ons/vrm) esta instalada y activa. No hace falta para exportar"""
+    return hasattr(bpy.types, "IMPORT_SCENE_OT_vrm")
+
+
+class VU_OT_abrir(bpy.types.Operator):
+    bl_idname = "vrm_uni.abrir"
+    bl_label = "Abrir el VRM en Blender"
+    bl_description = (
+        "Abre el VRM exportado en una escena aparte, sin tocar tu modelo. "
+        "Con la extensión VRM format instalada quedan editables los huesos, expresiones, física y materiales del VRM"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+    ruta: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, c):
+        f = self.ruta or c.scene.vrm_uni.ultimo
+        if not os.path.isfile(f):
+            self.report({"ERROR"}, traduce("No encuentro el VRM. Expórtalo otra vez"))
+            return {"CANCELLED"}
+        if c.object and c.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        de = c.scene
+        n = bpy.data.scenes.new("VRM " + os.path.splitext(os.path.basename(f))[0])
+        c.window.scene = n
+        n.vrm_uni.origen = de.name
+        con = hay_vrm_format()
+        d = None
+        try:
+            if con:
+                q = bpy.ops.import_scene.vrm(filepath=f)
+            else:  # un VRM es un GLB con datos extra: sin VRM format se ve el modelo, pero no esos datos
+                d = tempfile.mkdtemp(prefix="vrmuni_")
+                g = os.path.join(d, os.path.splitext(os.path.basename(f))[0] + ".glb")
+                shutil.copyfile(f, g)
+                q = bpy.ops.import_scene.gltf(filepath=g)
+        except Exception as e:
+            q = {"CANCELLED"}
+            self.report({"ERROR"}, traduce("No se pudo abrir el VRM: %s") % str(e).strip().split("\n")[-1])
+        finally:
+            if d:
+                shutil.rmtree(d, ignore_errors=True)
+        if "CANCELLED" in q:
+            c.window.scene = de
+            bpy.data.scenes.remove(n)
+            return {"CANCELLED"}
+        n.vrm_uni.informe = traduce(
+            "Este es el VRM exportado. Sus huesos, expresiones y física se editan en los paneles de VRM format"
+            if con
+            else "Este es el VRM exportado, solo para verlo. Para editar sus datos instala la extensión VRM format"
+        )
+        return {"FINISHED"}
+
+
+class VU_OT_volver(bpy.types.Operator):
+    bl_idname = "vrm_uni.volver"
+    bl_label = "Volver a mi modelo"
+    bl_description = "Regresa a la escena de tu modelo. La del VRM se queda guardada en el archivo"
+
+    def execute(self, c):
+        n = bpy.data.scenes.get(c.scene.vrm_uni.origen)
+        if not n:
+            self.report({"ERROR"}, traduce("Ya no existe la escena de tu modelo"))
+            return {"CANCELLED"}
+        if c.object and c.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        c.window.scene = n
         return {"FINISHED"}
 
 
@@ -7962,18 +8049,7 @@ class VU_PT_panel(bpy.types.Panel):
     bl_region_type = "UI"
     bl_category = "VRM"
 
-    def draw(self, c):
-        l = self.layout
-        s = c.scene.vrm_uni
-        l.operator("vrm_uni.dae", icon="IMPORT")
-        (l.operator("vrm_uni.esqueleto", icon="ARMATURE_DATA"), l.prop(s, "colgantes")) if sueltas(c) else None
-        l.prop(s, "arm")
-        q = l.column(align=True)
-        q.scale_y = 1.3
-        q.operator("vrm_uni.detectar", icon="VIEWZOOM", text=traduce("1. Detectar"))
-        q.operator("vrm_uni.revisar", icon="CHECKMARK", text=traduce("2. Revisar"))
-        q.operator("vrm_uni.exportar", icon="EXPORT", text=traduce("3. Exportar VRM"))
-        l.prop(s, "formato")
+    def informe(self, c, l, s):
         if s.informe:
             b = l.box().column(align=True)
             ancho = max(24, int(c.region.width / 7.5))
@@ -7987,6 +8063,32 @@ class VU_PT_panel(bpy.types.Panel):
                     b.label(text=k, icon="ERROR" if mal and p else "NONE" if not mal else "BLANK1")
                     p = 0
 
+    def draw(self, c):
+        l = self.layout
+        s = c.scene.vrm_uni
+        if s.origen:  # la escena donde se abrio el VRM exportado
+            q = l.column(align=True)
+            q.scale_y = 1.3
+            q.operator("vrm_uni.volver", icon="LOOP_BACK", text=traduce("Volver a mi modelo"))
+            if hasattr(bpy.types, "WM_OT_vrm_validator") or hasattr(bpy.types, "VRM_OT_model_validate"):
+                q.operator("vrm.model_validate", icon="CHECKMARK", text=traduce("Revisar con VRM format"))
+            self.informe(c, l, s)
+            return
+        l.operator("vrm_uni.dae", icon="IMPORT")
+        (l.operator("vrm_uni.esqueleto", icon="ARMATURE_DATA"), l.prop(s, "colgantes")) if sueltas(c) else None
+        l.prop(s, "arm")
+        q = l.column(align=True)
+        q.scale_y = 1.3
+        q.operator("vrm_uni.detectar", icon="VIEWZOOM", text=traduce("1. Detectar"))
+        q.operator("vrm_uni.revisar", icon="CHECKMARK", text=traduce("2. Revisar"))
+        q.operator("vrm_uni.exportar", icon="EXPORT", text=traduce("3. Exportar VRM"))
+        l.prop(s, "formato")
+        self.informe(c, l, s)
+        if s.ultimo:
+            q = l.column(align=True)
+            q.operator("vrm_uni.abrir", icon="SCENE_DATA", text=traduce("Abrir el VRM en Blender")).ruta = s.ultimo
+            if s.ultimo1:
+                q.operator("vrm_uni.abrir", icon="SCENE_DATA", text=traduce("Abrir el VRM 1.0")).ruta = s.ultimo1
         if s.zonas:
             b = l.box().column(align=True)
             b.label(text=traduce("Prueba de movimiento"), icon="POSE_HLT")
@@ -8123,6 +8225,8 @@ CL = (
     VU_OT_revisar,
     VU_OT_ver,
     VU_OT_arreglar,
+    VU_OT_abrir,
+    VU_OT_volver,
     VU_OT_marcar,
     VU_OT_pose,
     VU_OT_hoja,

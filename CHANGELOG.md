@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.9.0
+
+- **Open the VRM in Blender**: after exporting, opens the result in its own scene without touching your model.
+- Works with the **VRM format** extension when it is installed: the opened VRM keeps its humanoid bones, expressions, physics and MToon materials editable in its panels, and a button runs its **Check VRM Model**. The extension is optional; without it the VRM opens for viewing only.
+
 ## 2.8.0
 
 - New **Fix what can be fixed** button under **2. Check**. It corrects weights where the check found problems, tests again, and keeps only the changes that help: hair or parts tied to a loose bone, seams that open, parts that follow the wrong bone, stretched cloth. The shape of the model does not change.
