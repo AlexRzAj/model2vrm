@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.10.0
+
+- **Send data to VRM format**: fills the info and humanoid bones in the VRM format panels, on your model and before exporting. What you change there (name, authors, thumbnail, permissions, bones) goes into the exported VRM, in 0.x and 1.0.
+- The button only appears when the VRM format extension is installed. Pressing it again never overwrites your changes.
+
 ## 2.9.0
 
 - **Open the VRM in Blender**: after exporting, opens the result in its own scene without touching your model.

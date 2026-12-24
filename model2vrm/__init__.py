@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 9, 0),
+    "version": (2, 10, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,11 +29,17 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.9"
+MARCA = "model2vrm 2.10"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Exportar con los datos de VRM format": "Export with the VRM format data",
+    "La ficha y los huesos salen como estén en los paneles de VRM format, no como están aquí": "The model info and bones are exported as they are in the VRM format panels, not as they are here",
+    "Pasar datos a VRM format": "Send data to VRM format",
+    "Llena los paneles de VRM format con la ficha y los huesos que encontró Model2VRM, para que los cambies antes de exportar. Si lo pulsas otra vez solo completa lo que esté vacío": "Fills the VRM format panels with the info and bones found by Model2VRM, so you can change them before exporting. Pressing it again only fills what is empty",
+    "Esta versión de VRM format guarda sus datos de otra forma: %s": "This version of VRM format stores its data differently: %s",
+    "Listo: la ficha y los huesos están en los paneles de VRM format. Lo que cambies ahí sale en el VRM": "Done: the info and bones are in the VRM format panels. What you change there goes into the VRM",
     "Abrir el VRM en Blender": "Open the VRM in Blender",
     "Abrir el VRM 1.0": "Open the VRM 1.0",
     "Volver a mi modelo": "Back to my model",
@@ -1555,7 +1561,7 @@ def lineal(c):
     return [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c[:3]]
 
 
-def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, nodos):
+def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, nodos, ficha={}):
     """escribe los mismos datos con las extensiones de VRM 1.0.   nodos: nodo de cada malla"""
     PULGAR = {"ThumbProximal": "ThumbMetacarpal", "ThumbIntermediate": "ThumbProximal"}
     hueso = lambda h: next((h.replace(a, b) for a, b in PULGAR.items() if h.endswith(a)), h)
@@ -1581,14 +1587,13 @@ def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, no
                 n += "_"
             otras[n] = x
     rango = dict(inputMaxValue=90, outputScale=10 if ojos else 1)
-    permiso = dict(OnlyAuthor="onlyAuthor", ExplicitlyLicensedPerson="onlySeparatelyLicensedPerson", Everyone="everyone")
     m1 = dict(
         name=meta["title"],
         version=meta["version"],
         authors=[meta["author"]],
         contactInformation=meta["contactInformation"],
         licenseUrl="https://vrm.dev/licenses/1.0/",
-        avatarPermission=permiso[meta["allowedUserName"]],
+        avatarPermission=PERMISO[meta["allowedUserName"]],
         allowExcessivelyViolentUsage=False,
         allowExcessivelySexualUsage=False,
         commercialUsage="personalProfit" if meta["commercialUssageName"] == "Allow" else "personalNonProfit",
@@ -1600,6 +1605,8 @@ def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, no
     )
     if meta["reference"]:
         m1["references"] = [meta["reference"]]
+    m1.update({k: v for k, v in ficha.items() if v or k not in ("name", "authors", "version")})
+    m1 = {k: v for k, v in m1.items() if v != "" and v != []}
     if "texture" in meta:
         m1["thumbnailImage"] = j["textures"][meta["texture"]]["source"]
     ex = {
@@ -2391,9 +2398,10 @@ def construir(arm, S, salida):
         ]
     # ficha
     foto = -1
-    if S["foto"]:
+    vf = S.get("vf") or {}
+    if S["foto"] or vf.get("foto"):
         try:
-            im = bpy.data.images.load(S["foto"])
+            im = bpy.data.images[vf["foto"]] if vf.get("foto") else bpy.data.images.load(S["foto"])
             b, mt = bytes_imagen(im, 1024, 1, 1)
             j["images"].append(dict(name="Miniatura", mimeType=mt, bufferView=vista(b)))
             j["textures"].append(dict(sampler=0, source=len(j["images"]) - 1))
@@ -2427,12 +2435,14 @@ def construir(arm, S, salida):
         licenseName="Redistribution_Prohibited",
         otherLicenseUrl="",
     )
+    vacio = ("title", "author", "version")  # sin esto el VRM no vale: si estan vacios se quedan los de aqui
+    meta.update({k: v for k, v in vf.get("m0", {}).items() if v or k not in vacio})
     if foto < 0:
         meta.pop("texture")
     ojos = "leftEye" in H and "rightEye" in H
     cur = dict(curve=[0, 0, 0, 1, 1, 1, 1, 0], xRange=90, yRange=10 if ojos else 1)
     if uno:
-        extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:])
+        extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:], vf.get("m1", {}))
     else:
         j["extensions"] = {
             "VRM": dict(
@@ -6826,11 +6836,159 @@ class VU_ajustes(bpy.types.PropertyGroup):
     ultimo: StringProperty()
     ultimo1: StringProperty()
     origen: StringProperty()
+    usar_vf: BoolProperty(
+        name="Exportar con los datos de VRM format",
+        description="La ficha y los huesos salen como estén en los paneles de VRM format, no como están aquí",
+    )
+
+
+# ------------- datos en los paneles de VRM format (opcional) -------------
+PERMISO = dict(OnlyAuthor="onlyAuthor", ExplicitlyLicensedPerson="onlySeparatelyLicensedPerson", Everyone="everyone")
+VARIOS_VF = dict(  # casillas de VRM 1.0: panel de VRM format -> nombre en el archivo
+    allow_excessively_violent_usage="allowExcessivelyViolentUsage",
+    allow_excessively_sexual_usage="allowExcessivelySexualUsage",
+    allow_political_or_religious_usage="allowPoliticalOrReligiousUsage",
+    allow_antisocial_or_hate_usage="allowAntisocialOrHateUsage",
+    allow_redistribution="allowRedistribution",
+)
+
+
+def hay_vrm_format():
+    """la extension VRM format (extensions.blender.org/add-ons/vrm) esta instalada y activa. No hace falta para exportar"""
+    return hasattr(bpy.types, "IMPORT_SCENE_OT_vrm")
+
+
+def hueso_vf(h):
+    """nombre del hueso en VRM 1.0 como lo escribe VRM format: leftThumbProximal -> left_thumb_metacarpal"""
+    h = h.replace("ThumbProximal", "ThumbMetacarpal").replace("ThumbIntermediate", "ThumbProximal")
+    return re.sub(r"([A-Z])", r"_\1", h).lower()
+
+
+def llenar_vrm_format(s, H, primera):
+    """escribe ficha y huesos en los paneles de VRM format. Despues de la primera vez solo completa lo que este vacio"""
+    e = s.arm.data.vrm_addon_extension
+    m0, m1 = e.vrm0.meta, e.vrm1.meta
+    if primera:
+        e.spec_version = "0.0" if s.formato == "0" else "1.0"
+        m0.allowed_user_name, m1.avatar_permission = s.quien, PERMISO[s.quien]
+        m0.commercial_ussage_name = s.comercial
+        m1.commercial_usage = "personalProfit" if s.comercial == "Allow" else "personalNonProfit"
+    foto = None
+    if s.foto and os.path.isfile(bpy.path.abspath(s.foto)):
+        foto = bpy.data.images.load(bpy.path.abspath(s.foto), check_existing=True)
+    ver = s.version or time.strftime("%Y.%m.%d")
+    for m, x in ((m0, dict(title=s.titulo or s.arm.name, author=s.autor)), (m1, dict(vrm_name=s.titulo or s.arm.name))):
+        for k, v in dict(x, version=ver, contact_information=s.contacto).items():
+            if v and not getattr(m, k):
+                setattr(m, k, v)
+    if s.autor and not any(a.value for a in m1.authors):
+        (m1.authors[0] if len(m1.authors) else m1.authors.add()).value = s.autor
+    if foto and not m0.texture:
+        m0.texture = foto
+    if foto and not m1.thumbnail_image:
+        m1.thumbnail_image = foto
+    B0 = e.vrm0.humanoid.human_bones
+    D0 = {b.bone: b for b in B0}
+    for h, n in H.items():
+        if h not in D0:
+            D0[h] = B0.add()
+            D0[h].bone = h
+        for b in (D0[h], getattr(e.vrm1.humanoid.human_bones, hueso_vf(h), None)):
+            if b and (primera or not b.node.bone_name):
+                b.node.bone_name = n
+    if primera:  # lo que VRM format adivino y el modelo no usa
+        for h in TODOS:
+            for b in (D0.get(h), getattr(e.vrm1.humanoid.human_bones, hueso_vf(h), None)):
+                if b and h not in H and b.node.bone_name:
+                    b.node.bone_name = ""
+
+
+def leer_vrm_format(arm):
+    """lo que diga ahora el panel de VRM format, para exportar con eso -> ficha y huesos"""
+    e = getattr(arm.data, "vrm_addon_extension", None) if arm else None
+    if not e or not hay_vrm_format():
+        return None
+    uno = e.spec_version != "0.0"
+    if uno:
+        m = e.vrm1.meta
+        aut = [a.value for a in m.authors if a.value]
+        ref = [a.value for a in m.references if a.value]
+        m1 = dict(
+            name=m.vrm_name,
+            version=m.version,
+            authors=aut,
+            copyrightInformation=m.copyright_information,
+            contactInformation=m.contact_information,
+            references=ref,
+            thirdPartyLicenses=m.third_party_licenses,
+            avatarPermission=m.avatar_permission,
+            commercialUsage=m.commercial_usage,
+            creditNotation=m.credit_notation,
+            modification=m.modification,
+            otherLicenseUrl=m.other_license_url,
+            **{v: bool(getattr(m, k)) for k, v in VARIOS_VF.items()},
+        )
+        si = lambda x: "Allow" if x else "Disallow"
+        m0 = dict(
+            title=m.vrm_name,
+            version=m.version,
+            author=", ".join(aut),
+            contactInformation=m.contact_information,
+            reference=", ".join(ref),
+            allowedUserName={v: k for k, v in PERMISO.items()}[m.avatar_permission],
+            violentUssageName=si(m.allow_excessively_violent_usage),
+            sexualUssageName=si(m.allow_excessively_sexual_usage),
+            commercialUssageName=si(m.commercial_usage != "personalNonProfit"),
+            licenseName="Other" if m.other_license_url else "Redistribution_Prohibited",
+            otherLicenseUrl=m.other_license_url,
+        )
+        foto = m.thumbnail_image
+        hu = {h: getattr(e.vrm1.humanoid.human_bones, hueso_vf(h), None) for h in TODOS}
+    else:
+        m = e.vrm0.meta
+        m0 = dict(
+            title=m.title,
+            version=m.version,
+            author=m.author,
+            contactInformation=m.contact_information,
+            reference=m.reference,
+            allowedUserName=m.allowed_user_name,
+            violentUssageName=m.violent_ussage_name,
+            sexualUssageName=m.sexual_ussage_name,
+            commercialUssageName=m.commercial_ussage_name,
+            otherPermissionUrl=m.other_permission_url,
+            licenseName=m.license_name,
+            otherLicenseUrl=m.other_license_url,
+        )
+        libre = m.license_name.startswith("CC")
+        m1 = dict(
+            name=m.title,
+            version=m.version,
+            authors=[m.author] if m.author else [],
+            contactInformation=m.contact_information,
+            references=[m.reference] if m.reference else [],
+            avatarPermission=PERMISO[m.allowed_user_name],
+            commercialUsage="personalProfit" if m.commercial_ussage_name == "Allow" else "personalNonProfit",
+            allowExcessivelyViolentUsage=m.violent_ussage_name == "Allow",
+            allowExcessivelySexualUsage=m.sexual_ussage_name == "Allow",
+            allowRedistribution=libre,
+            modification="allowModificationRedistribution" if libre and "ND" not in m.license_name else "prohibited",
+            otherLicenseUrl=m.other_license_url or m.other_permission_url,
+        )
+        foto = m.texture
+        q = {b.bone: b for b in e.vrm0.humanoid.human_bones}
+        hu = {h: q.get(h) for h in TODOS}
+    return dict(
+        ficha=dict(m0=m0, m1=m1, foto=foto.name if foto else ""),
+        huesos={h: b.node.bone_name for h, b in hu.items() if b and b.node.bone_name in arm.data.bones},
+    )
 
 
 def ajustes(s):
+    vf = leer_vrm_format(s.arm) if s.usar_vf else None
     return dict(
-        huesos={h.name: h.hueso for h in s.huesos if h.hueso},
+        vf=vf and vf["ficha"],
+        huesos=dict({h.name: h.hueso for h in s.huesos if h.hueso}, **(vf["huesos"] if vf else {})),
         expr={e.name: e.clave for e in s.expr if e.clave},
         tpose=s.tpose,
         piernas=s.piernas,
@@ -7973,9 +8131,33 @@ class VU_OT_exportar(bpy.types.Operator, ExportHelper):
 
 
 # =============================== VRM FORMAT ===============================
-def hay_vrm_format():
-    """la extension VRM format (extensions.blender.org/add-ons/vrm) esta instalada y activa. No hace falta para exportar"""
-    return hasattr(bpy.types, "IMPORT_SCENE_OT_vrm")
+class VU_OT_llenar(bpy.types.Operator):
+    bl_idname = "vrm_uni.llenar"
+    bl_label = "Pasar datos a VRM format"
+    bl_description = (
+        "Llena los paneles de VRM format con la ficha y los huesos que encontró Model2VRM, para que los cambies antes de exportar. "
+        "Si lo pulsas otra vez solo completa lo que esté vacío"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, c):
+        s = c.scene.vrm_uni
+        try:
+            if not s.arm:
+                bpy.ops.vrm_uni.detectar()
+            _L, H, _c, _p = analizar(s, {h.name: h.hueso for h in s.huesos if h.hueso})
+            llenar_vrm_format(s, H, not s.usar_vf)
+        except Aviso as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        except (AttributeError, TypeError, KeyError) as e:  # otra version de VRM format con otros nombres
+            print("VRM format:", e)
+            self.report({"ERROR"}, traduce("Esta versión de VRM format guarda sus datos de otra forma: %s") % e)
+            return {"CANCELLED"}
+        s.usar_vf = True
+        c.view_layer.objects.active = s.arm
+        s.informe = traduce("Listo: la ficha y los huesos están en los paneles de VRM format. Lo que cambies ahí sale en el VRM")
+        return {"FINISHED"}
 
 
 class VU_OT_abrir(bpy.types.Operator):
@@ -8083,6 +8265,11 @@ class VU_PT_panel(bpy.types.Panel):
         q.operator("vrm_uni.revisar", icon="CHECKMARK", text=traduce("2. Revisar"))
         q.operator("vrm_uni.exportar", icon="EXPORT", text=traduce("3. Exportar VRM"))
         l.prop(s, "formato")
+        if s.arm and hay_vrm_format():
+            q = l.column(align=True)
+            q.operator("vrm_uni.llenar", icon="FORWARD", text=traduce("Pasar datos a VRM format"))
+            if s.usar_vf:
+                q.prop(s, "usar_vf")
         self.informe(c, l, s)
         if s.ultimo:
             q = l.column(align=True)
@@ -8225,6 +8412,7 @@ CL = (
     VU_OT_revisar,
     VU_OT_ver,
     VU_OT_arreglar,
+    VU_OT_llenar,
     VU_OT_abrir,
     VU_OT_volver,
     VU_OT_marcar,

@@ -54,6 +54,8 @@ Si algo falla, **Arreglar lo que se pueda** corrige los pesos, vuelve a probar y
 
 ### Junto con VRM format
 
+Con la extensión [VRM format](https://extensions.blender.org/add-ons/vrm/) instalada, **Pasar datos a VRM format** llena sus paneles **Meta** y **Humanoid** antes de exportar. Cambia ahí lo que quieras y Model2VRM exporta con esos valores.
+
 Después de exportar, **Abrir el VRM en Blender** muestra el resultado en una escena aparte. Si tienes la extensión [VRM format](https://extensions.blender.org/add-ons/vrm/), puedes editar en sus paneles los huesos, expresiones, física y materiales del VRM, y **Revisar con VRM format** corre su propia revisión. Es opcional: Model2VRM exporta sin ella.
 
 Encuentra:
