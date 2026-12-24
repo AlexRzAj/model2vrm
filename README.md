@@ -54,7 +54,7 @@ If something fails, **Fix what can be fixed** corrects the weights, tests again 
 
 ### Together with VRM format
 
-With the [VRM format](https://extensions.blender.org/add-ons/vrm/) extension installed, **Send data to VRM format** fills its **Meta** and **Humanoid** panels before you export. Change what you want there and Model2VRM exports with those values.
+With the [VRM format](https://extensions.blender.org/add-ons/vrm/) extension installed, **Send data to VRM format** fills its **Meta**, **Humanoid** and **Spring Bone** panels before you export. Change what you want there and Model2VRM exports with those values.
 
 After exporting, **Open the VRM in Blender** shows the result in its own scene. If you have the [VRM format](https://extensions.blender.org/add-ons/vrm/) extension, the bones, expressions, physics and materials of the VRM can then be edited in its panels, and **Check with VRM format** runs its own check. It is optional: Model2VRM exports without it.
 

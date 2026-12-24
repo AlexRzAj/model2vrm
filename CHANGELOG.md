@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.11.0
+
+- **Less hair clipping**: the torso and shoulders now get collision spheres that follow the clothes, so long hair rests on them instead of going through.
+- **Optional extras** shows what the model already has (blink, mouth, hair physics) and whether it has eyelids or lips to move, so there is no guessing.
+- **Send data to VRM format** also fills Spring Bone: springs and colliders, in 0.x and 1.0. Changes made there are exported. Hair added later is included the next time the button is pressed.
+
 ## 2.10.0
 
 - **Send data to VRM format**: fills the info and humanoid bones in the VRM format panels, on your model and before exporting. What you change there (name, authors, thumbnail, permissions, bones) goes into the exported VRM, in 0.x and 1.0.

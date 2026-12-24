@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 10, 0),
+    "version": (2, 11, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -29,15 +29,30 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.10"
+MARCA = "model2vrm 2.11"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Física: %d grupos en Spring Bone": "Physics: %d groups in Spring Bone",
+    "Física: ya estaba en Spring Bone": "Physics: already in Spring Bone",
+    "Física: este modelo no tiene": "Physics: this model has none",
+    "Parpadeo: ya tiene (%s)": "Blink: already there (%s)",
+    "Parpadeo: agregado (%s)": "Blink: added (%s)",
+    "Parpadeo: no, pero tiene párpados para moverlos": "Blink: no, but it has eyelids to move",
+    "Parpadeo: no, y no trae párpados": "Blink: no, and it has no eyelids",
+    "Parpadeo: no. Pulsa Revisar para ver si tiene párpados": "Blink: no. Press Check to look for eyelids",
+    "Boca: ya tiene (%s)": "Mouth: already there (%s)",
+    "Boca: agregada (%s)": "Mouth: added (%s)",
+    "Boca: no, pero tiene labios para moverlos": "Mouth: no, but it has lips to move",
+    "Boca: no, es solo un dibujo": "Mouth: no, it is only drawn",
+    "Boca: no. Pulsa Revisar para ver si tiene labios": "Mouth: no. Press Check to look for lips",
+    "Física en el pelo: ya tiene (%s cadenas)": "Hair physics: already there (%s chains)",
+    "Física en el pelo: no": "Hair physics: no",
     "Exportar con los datos de VRM format": "Export with the VRM format data",
-    "La ficha y los huesos salen como estén en los paneles de VRM format, no como están aquí": "The model info and bones are exported as they are in the VRM format panels, not as they are here",
+    "La ficha, los huesos y la física salen como estén en los paneles de VRM format, no como están aquí": "The model info, bones and physics are exported as they are in the VRM format panels, not as they are here",
     "Pasar datos a VRM format": "Send data to VRM format",
-    "Llena los paneles de VRM format con la ficha y los huesos que encontró Model2VRM, para que los cambies antes de exportar. Si lo pulsas otra vez solo completa lo que esté vacío": "Fills the VRM format panels with the info and bones found by Model2VRM, so you can change them before exporting. Pressing it again only fills what is empty",
+    "Llena los paneles de VRM format con la ficha, los huesos y la física que encontró Model2VRM, para que los cambies antes de exportar. Si lo pulsas otra vez solo completa lo que esté vacío": "Fills the VRM format panels with the info, bones and physics found by Model2VRM, so you can change them before exporting. Pressing it again only fills what is empty",
     "Esta versión de VRM format guarda sus datos de otra forma: %s": "This version of VRM format stores its data differently: %s",
     "Listo: la ficha y los huesos están en los paneles de VRM format. Lo que cambies ahí sale en el VRM": "Done: the info and bones are in the VRM format panels. What you change there goes into the VRM",
     "Abrir el VRM en Blender": "Open the VRM in Blender",
@@ -1695,6 +1710,71 @@ def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, no
     j["extensionsUsed"] = ["KHR_materials_unlit", "VRMC_materials_mtoon", *ex]
 
 
+def bolitas(V, T, quien, zona, ejes, al, tope):
+    """bolitas de choque que rellenan el torso y los hombros por dentro de la ropa, sin asomar.
+    V, T: puntos y triangulos en T   quien: hueso que manda en cada punto (-1 = tiene fisica)
+    zona: {hueso: grupo}   ejes: {grupo: (inicio, fin, cuantas)}   tope(c): radio maximo ahi   -> [(hueso, centro, radio)]"""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+
+    T = T[(quien[T] >= 0).all(1)]
+    if not len(T):
+        return []
+    N = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+    CT = V[T].mean(1)
+    ar = np.linalg.norm(N, axis=1)
+    N /= np.maximum(ar[:, None], 1e-12)
+    arbol = BVHTree.FromPolygons([tuple(x) for x in V], [tuple(int(i) for i in t) for t in T], all_triangles=True)
+    gt = np.array([zona.get(int(k), "") for k in quien[T[:, 0]]])
+    rng = np.random.default_rng(1)
+    R = []
+    for g, (a, b, cuantas) in ejes.items():
+        q = np.flatnonzero((gt == g) & (ar > 0))
+        if len(q) < 20:
+            continue
+        w = np.sqrt(ar[q])  # ni solo los triangulos grandes ni solo los adornos chiquitos
+        q = rng.choice(q, 1400, p=w / w.sum())
+        u = rng.dirichlet((1, 1, 1), len(q))
+        X = (V[T[q]] * u[:, :, None]).sum(1)
+        e = (b - a) / max(np.linalg.norm(b - a), 1e-9)
+        t = np.clip((X - a) @ e, 0, np.linalg.norm(b - a))
+        D = X - a - t[:, None] * e
+        D /= np.maximum(np.linalg.norm(D, axis=1, keepdims=True), 1e-9)
+        fuera = np.array([arbol.ray_cast(Vector(x + d * 0.0015 * al), Vector(d), 0.12 * al)[0] is None for x, d in zip(X, D)])
+        X, D, q = X[fuera], D[fuera], q[fuera]
+        if len(X) < 20:
+            continue
+        n = N[q] * np.sign((N[q] * D).sum(1))[:, None]
+        n = 0.5 * n + 0.5 * D  # la direccion de afuera, sin hacerle caso a cada pliegue
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+        C, RA, CU = [], [], []
+        for i in range(0, len(X), max(1, len(X) // 260)):
+            for ra in (0.022, 0.032, 0.045, 0.06, 0.08):
+                c = X[i] - n[i] * ra * al
+                d = np.linalg.norm(X - c, axis=1)
+                m = min(ra * al, float(np.percentile(d, 1.5)) + 0.004 * al, tope(c))
+                if m < 0.014 * al:
+                    continue
+                C.append(c)
+                RA.append(m)
+                CU.append(d < m + 0.009 * al)
+        if not C:
+            continue
+        CU = np.array(CU)
+        falta = np.ones(len(X), bool)
+        for _ in range(cuantas):
+            k = (CU & falta).sum(1)
+            i = int(k.argmax())
+            if k[i] < 0.025 * len(X):
+                break
+            falta &= ~CU[i]
+            hu = quien[T[q[CU[i]], 0]]
+            hu = hu[np.isin(hu, [h for h, z in zona.items() if z == g])]
+            R.append((int(np.bincount(hu).argmax()), C[i], RA[i]))
+        print("BOLITAS", g, "cubre %.0f%%" % (100 * (1 - falta.mean())), "de", len(X))
+    return R
+
+
 def construir(arm, S, salida):
     sc = bpy.context.scene
     if bpy.context.object and bpy.context.object.mode != "OBJECT":
@@ -1721,6 +1801,24 @@ def construir(arm, S, salida):
         raise Aviso(traduce("Faltan huesos por asignar: ") + ", ".join(bonito(x) for x in f))
     FI, hf = fisicas(arm, cand, pad, H, S["fis_auto"])
     hum = set(H.values())
+    fvf = (S.get("vf") or {}).get("fis")
+    if fvf:  # la fisica como este en los paneles de VRM format, mas las cadenas nuevas que ahi todavia no estan
+        nue = {t: [n for n in b if n not in fvf["vistos"]] for t, b in FI.items()}
+        FI = {t: b for t, b in nue.items() if b}
+        for g in fvf["grupos"]:
+            for n in g["bones"]:
+                if n in cand and n not in hum and not any(n in b for b in FI.values()):
+                    FI.setdefault(g["tipo"], []).append(n)
+        ra = {n for b in FI.values() for n in b}
+
+        def cuelga(n):
+            while n and n not in hum:
+                if n in ra:
+                    return True
+                n = pad.get(n)
+            return False
+
+        hf = {n for n in cand if cuelga(n)}
     # --- que huesos viajan
     keep = [n for n in cand if n in nec or n in hum or n in hf]
     ks = set(keep)
@@ -1995,7 +2093,7 @@ def construir(arm, S, salida):
         zmax = max(zmax, d["co"][:, 2].max())
     if suelto:
         avisar(traduce("%d puntos sin peso: los pego al hueso más cercano") % suelto)
-    if S.get("probar"):
+    if S.get("probar") and S["probar"] != "fisica":
         ini = np.cumsum([0] + [len(d["co"]) for d in MD])
         R = medir(
             np.concatenate([d["co"] for d in MD]),
@@ -2024,8 +2122,10 @@ def construir(arm, S, salida):
     uno = S.get("formato") == "1"
     if uno:
         gl = lambda v: np.stack([v[..., 0], v[..., 2], -v[..., 1]], -1)  # VRM 1: Y arriba, mira a +Z
+        gl_inv = lambda v: np.array([v[0], -v[2], v[1]])
     else:
         gl = lambda v: np.stack([-v[..., 0], v[..., 2], v[..., 1]], -1)  # VRM 0: Y arriba, mira a -Z
+        gl_inv = lambda v: np.array([-v[0], v[2], v[1]])
     # --- escribir
     BIN = bytearray()
     j = dict(
@@ -2379,6 +2479,55 @@ def construir(arm, S, salida):
                     bl.append(dict(offset=dict(x=float(o_[0]), y=float(o_[1]), z=float(-o_[2])), radius=float(r * esc)))
             if bl:
                 cho.append(dict(node=ni[n], colliders=bl))
+        # pelo largo o capa: el torso y los hombros con la ropa puesta
+        pelo_ = np.array([P[k] if k in P else T(k, fin[k]) for b_ in FI.get("PELO", []) for k in orden if k in hf and anc(k, b_)])
+        if len(pelo_) and "head" in H:
+            tor = [H[h] for h in ("hips", "spine", "chest", "upperChest", "neck") if h in H]
+            zo = {orden.index(n): "torso" for n in tor}
+            ej = {"torso": (P[H["hips"]], P[H.get("neck", H["head"])], 14)}
+            for l in ("left", "right"):
+                if l + "UpperArm" in H and l + "LowerArm" in H:
+                    zo.update({orden.index(H[l + h]): l for h in ("Shoulder", "UpperArm") if l + h in H})
+                    ej[l] = (P[H.get(l + "Shoulder", H[l + "UpperArm"])], P[H[l + "LowerArm"]], 7)
+            ini = np.cumsum([0] + [len(d["co"]) for d in MD])
+            V_ = np.concatenate([d["co"] for d in MD])
+            J_ = np.concatenate([d["J"] for d in MD])
+            W_ = np.concatenate([d["We"] for d in MD])
+            blando = np.isin(J_, [orden.index(n) for n in orden if n in hf])
+            qu = J_[np.arange(len(J_)), W_.argmax(1)].astype(int)
+            qu[(W_ * blando).sum(1) > 0.3] = -1
+            T_ = np.concatenate([d["lv"][d["tl"].reshape(-1, 3)] + i for d, i in zip(MD, ini)]).astype(int)
+            otros = np.array([x for x in junt if np.linalg.norm(pelo_ - x, axis=1).min() > 1e-6]) if junt else np.zeros((0, 3))
+            al_ = P[H["head"]][2] - V_[:, 2].min()
+            gp = min((GR[n] for n in FI["PELO"]), default=0.02) / esc
+
+            def tope(c):  # el pelo se puede apartar un poco de la ropa; la falda y la capa no
+                a_ = float(np.linalg.norm(pelo_ - c, axis=1).min()) - gp + 0.012 * al_
+                return min(a_, float(np.linalg.norm(otros - c, axis=1).min()) - (grm + 0.008) / esc) if len(otros) else a_
+
+            BO = bolitas(V_, T_, qu, zo, ej, al_, tope)
+            quita = {ni[H[h]] for h in ("upperChest", "chest", "leftUpperArm", "rightUpperArm") if h in H} if BO else set()
+            cho = [x for x in cho if x["node"] not in quita]
+            for k in sorted({b_[0] for b_ in BO}):
+                bl = []
+                for _k, q, r in [b_ for b_ in BO if b_[0] == k]:
+                    o_ = gl(np.asarray(q - P[orden[k]]) * esc)
+                    bl.append(dict(offset=dict(x=float(o_[0]), y=float(o_[1]), z=float(-o_[2])), radius=float(r * esc)))
+                cho.append(dict(node=ni[orden[k]], colliders=bl))
+    G4 = np.eye(4)
+    G4[:3, :3] = G
+    if fvf and fvf["choques"] is not None:  # las bolitas de los paneles, llevadas a la pose en T
+        por = {}
+        for k in fvf["choques"]:
+            n = k["hueso"]
+            if n not in ni or n not in D:
+                continue
+            q = (D[n] @ G4 @ np.array([*k["pos"], 1]))[:3]
+            o_ = gl(np.asarray(q - P[n]) * esc)
+            por.setdefault(n, []).append(
+                dict(offset=dict(x=float(o_[0]), y=float(o_[1]), z=float(-o_[2])), radius=float(k["r"] * esc))
+            )
+        cho = [dict(node=ni[n], colliders=b) for n, b in por.items()]
     BG = []
     for t, b in FI.items():
         _, st, gr, dr = TIPOS[t]
@@ -2396,6 +2545,45 @@ def construir(arm, S, salida):
             )
             for n in b
         ]
+    if fvf:
+        de = {n: g for g in fvf["grupos"] for n in g["bones"]}
+        for q in BG:
+            g = de.get(nod[q["bones"][0]]["name"])
+            if g:
+                q.update(
+                    comment=g["nombre"] or q["comment"],
+                    stiffiness=g["st"],
+                    gravityPower=g["gr"],
+                    dragForce=g["dr"],
+                    hitRadius=g["r"] * esc,
+                )
+    if S.get("probar") == "fisica":  # para llenar los paneles de VRM format: en el sitio original del modelo
+        en = {n: b.name for n in orden for b in arm.data.bones if b.name == n}
+        CH_ = []
+        for g in cho:
+            n = orden[[ni[x] for x in orden].index(g["node"])]
+            k = n
+            while k and k not in en:
+                k = par[k]
+            for b in g["colliders"]:
+                v = b["offset"]
+                q = P[n] + gl_inv(np.array([v["x"], v["y"], -v["z"]])) / esc
+                q = np.linalg.inv(D[n] @ G4) @ np.array([*q, 1])
+                CH_.append(dict(hueso=k, pos=q[:3].tolist(), r=b["radius"] / esc))
+        GRU = [
+            dict(
+                nombre="%s: %s" % (q["comment"], nod[q["bones"][0]]["name"]),
+                bones=[nod[q["bones"][0]]["name"]],
+                st=q["stiffiness"],
+                gr=q["gravityPower"],
+                dr=q["dragForce"],
+                r=q["hitRadius"] / esc,
+            )
+            for q in BG
+        ]
+        print("VRM_PRUEBA " + json.dumps(dict(grupos=GRU, choques=CH_)))
+        print("VRM_OK fisica")
+        return
     # ficha
     foto = -1
     vf = S.get("vf") or {}
@@ -5700,7 +5888,8 @@ def crear_cara(c, a, L):
         c.view_layer.update()
 
 
-def _crear_cara(c, a, L):
+def _crear_cara(c, a, L, ver=False):
+    """ver: solo mira que tiene, no cambia nada -> {parpados, labios}"""
     Hu, cand, pad, _ = esqueleto(a, L_ := [(o, "pesos") for o in L], {}, [])
     Mw = np.array(a.matrix_world)
     W = lambda h: (Mw @ np.array([*a.data.bones[Hu[h]].head_local, 1]))[:3]
@@ -5728,6 +5917,8 @@ def _crear_cara(c, a, L):
     if ca.sum() < 20:
         raise Aviso(traduce("Ninguna malla sigue a la cabeza: faltan pesos"))
     HE, info = hojas_de_cara(L, Z, P, ca, hc[0], hc, H, a)
+    if HE and ver:
+        return dict(parpados="blink" in HE, labios="a" in HE)
     if HE:
         a["vrm_cara"] = json.dumps(HE)
         Z = piezas(L)
@@ -6380,6 +6571,8 @@ def _crear_cara(c, a, L):
                     dict(nombre=nb, base=b0[i], claves={k_: v[i] for k_, v in K.items()}, mats=mt, mitad=0.0004 * H * i)
                 )
             info.append(traduce("boca nueva encima de la pintada"))
+    if ver:
+        return dict(parpados=any(k_.lower().startswith("blink") for k_ in D), labios="A" in D)
     # ------------------------------------------------ escribir shape keys y mallas nuevas
     Ri = R.T
     k = 0
@@ -6836,9 +7029,11 @@ class VU_ajustes(bpy.types.PropertyGroup):
     ultimo: StringProperty()
     ultimo1: StringProperty()
     origen: StringProperty()
+    trae: StringProperty()
+    vf_fis: BoolProperty()
     usar_vf: BoolProperty(
         name="Exportar con los datos de VRM format",
-        description="La ficha y los huesos salen como estén en los paneles de VRM format, no como están aquí",
+        description="La ficha, los huesos y la física salen como estén en los paneles de VRM format, no como están aquí",
     )
 
 
@@ -6901,6 +7096,166 @@ def llenar_vrm_format(s, H, primera):
             for b in (D0.get(h), getattr(e.vrm1.humanoid.human_bones, hueso_vf(h), None)):
                 if b and h not in H and b.node.bone_name:
                     b.node.bone_name = ""
+
+
+def llenar_fisica_vf(c, s):
+    """pone en los paneles de VRM format los resortes y bolitas que calcula Model2VRM.   Lo que ya habia no se toca"""
+    import uuid
+    from mathutils import Matrix, Vector
+
+    arm = s.arm
+    e = arm.data.vrm_addon_extension
+    uno = e.spec_version != "0.0"
+    vistos = set(arm.get("vrm_vf_raices") or [])
+    if uno:
+        sb = e.spring_bone1
+        hay = {j.node.bone_name for q in sb.springs for j in q.joints}
+        vacio = not len(sb.springs)
+    else:
+        sa = e.vrm0.secondary_animation
+        hay = {b.bone_name for q in sa.bone_groups for b in q.bones}
+        vacio = not len(sa.bone_groups)
+    a_ = s.vf_fis
+    s.vf_fis = False  # la cuenta sale del modelo, no de lo que ya este en los paneles
+    try:
+        F = lanzar(c, "", "0", "fisica")
+    finally:
+        s.vf_fis = a_
+    nue = [g for g in F["grupos"] if g["bones"][0] not in hay and (vacio or g["bones"][0] not in vistos)]
+    if not nue:
+        s.vf_fis = s.vf_fis or bool(hay)
+        return 0
+    # las bolitas que puso Model2VRM se rehacen, porque dependen de que cadenas hay; las de la persona se quedan
+    mias = [o for o in c.scene.objects if o.get("model2vrm_choque") == arm.name]
+    if uno:
+        for i in reversed(range(len(sb.colliders))):
+            if sb.colliders[i].bpy_object in mias:
+                sb.colliders.remove(i)
+        for i in reversed(range(len(sb.collider_groups))):
+            if sb.collider_groups[i].vrm_name.startswith("Model2VRM"):
+                sb.collider_groups.remove(i)
+    else:
+        for i in reversed(range(len(sa.collider_groups))):
+            q = sa.collider_groups[i].colliders
+            if len(q) and all(k.bpy_object in mias for k in q):
+                sa.collider_groups.remove(i)
+    for o in mias:
+        bpy.data.objects.remove(o, do_unlink=True)
+    col = bpy.data.collections.get("Model2VRM choques") or bpy.data.collections.new("Model2VRM choques")
+    if col.name not in c.scene.collection.children:
+        c.scene.collection.children.link(col)
+    por = {}
+    for k in F["choques"]:
+        por.setdefault(k["hueso"], []).append(k)
+    ids = []
+    esc = sum(abs(x) for x in arm.matrix_world.to_scale()) / 3
+    for n, ks in por.items():
+        OB = []
+        for k in ks:
+            o = bpy.data.objects.new("%s choque" % n, None)
+            col.objects.link(o)
+            o["model2vrm_choque"] = arm.name
+            o.empty_display_type = "SPHERE"
+            o.parent, o.parent_type, o.parent_bone = arm, "BONE", n
+            OB.append((o, k))
+        c.view_layer.update()
+        for o, k in OB:
+            o.matrix_world = Matrix.Translation(Vector(k["pos"]))
+            o.empty_display_size = k["r"]
+        ids.append(uuid.uuid4().hex)
+        if uno:
+            g = sb.collider_groups.add()
+            g.uuid = ids[-1]
+            g.vrm_name = "Model2VRM " + n
+            for o, k in OB:
+                q = sb.colliders.add()
+                q.uuid = uuid.uuid4().hex
+                q.bpy_object = o
+                q.node.bone_name = n
+                o.matrix_world = Matrix.Translation(Vector(k["pos"]))
+                g.colliders.add().collider_uuid = q.uuid
+        else:
+            g = sa.collider_groups.add()
+            g.uuid = ids[-1]
+            for o, _k in OB:
+                g.colliders.add().bpy_object = o
+            g.node.bone_name = n
+    viejas = [q for q in (sb.springs if uno else sa.bone_groups)]
+    for q in viejas:  # sus grupos de choque se rehicieron: se vuelven a conectar
+        for i in reversed(range(len(q.collider_groups))):
+            if not q.collider_groups[i].collider_group_uuid:
+                q.collider_groups.remove(i)
+        for i in ids:
+            q.collider_groups.add().collider_group_uuid = i
+    for g in nue:
+        if uno:
+            cad, b = [], arm.data.bones[g["bones"][0]]
+            while b:
+                cad.append(b.name)
+                b = max(b.children, key=lambda x: len(x.children_recursive), default=None)
+            q = sb.springs.add()
+            q.vrm_name = g["nombre"]
+            for n in cad:
+                j = q.joints.add()
+                j.node.bone_name = n
+                j.stiffness, j.gravity_power, j.drag_force, j.hit_radius = g["st"], g["gr"], g["dr"], g["r"]
+        else:
+            q = sa.bone_groups.add()
+            q.comment = g["nombre"]
+            q.stiffiness, q.gravity_power, q.drag_force, q.hit_radius = g["st"], g["gr"], g["dr"], g["r"]
+            q.gravity_dir = (0, 0, -1)
+            q.bones.add().bone_name = g["bones"][0]
+        for i in ids:
+            q.collider_groups.add().collider_group_uuid = i
+    arm["vrm_vf_raices"] = sorted(vistos | {n for g in F["grupos"] for n in g["bones"]})
+    s.vf_fis = True
+    return len(nue)
+
+
+def leer_fisica_vf(arm):
+    """los resortes y bolitas como esten ahora en los paneles de VRM format"""
+    from mathutils import Matrix
+
+    e = arm.data.vrm_addon_extension
+    G, C = [], []
+    AW = arm.matrix_world
+
+    def bola(o, n):
+        if not o or n not in arm.data.bones:
+            return
+        # donde quedaria con el modelo en reposo
+        M = AW @ arm.data.bones[n].matrix_local @ (AW @ arm.pose.bones[n].matrix).inverted() @ o.matrix_world
+        z = sum(abs(x) for x in o.matrix_world.to_scale()) / 3
+        C.append(dict(hueso=n, pos=list(M.translation), r=o.empty_display_size * z))
+
+    def grupo(nom, bones, st, gr, dr, r):
+        b = [n for n in bones if n in arm.data.bones]
+        if b:
+            t = nom.split(":")[0].strip()
+            G.append(dict(nombre=nom, tipo=t if t in TIPOS else "PELO", bones=b, st=st, gr=gr, dr=dr, r=r))
+
+    if e.spec_version != "0.0":
+        sb = e.spring_bone1
+        for q in sb.springs:
+            if len(q.joints):
+                j = q.joints[0]
+                grupo(q.vrm_name, [j.node.bone_name], j.stiffness, j.gravity_power, j.drag_force, j.hit_radius)
+        for q in sb.colliders:
+            bola(q.bpy_object, q.node.bone_name)
+            if q.shape_type == "Capsule" and q.bpy_object and q.bpy_object.children:  # capsula: tres bolitas a lo largo
+                f = q.bpy_object.children[0]
+                k0 = dict(C[-1])
+                bola(f, q.node.bone_name)
+                C[-1]["r"] = k0["r"]
+                C.append(dict(k0, pos=[(x + y) / 2 for x, y in zip(k0["pos"], C[-1]["pos"])]))
+    else:
+        sa = e.vrm0.secondary_animation
+        for q in sa.bone_groups:
+            grupo(q.comment, [b.bone_name for b in q.bones], q.stiffiness, q.gravity_power, q.drag_force, q.hit_radius)
+        for g in sa.collider_groups:
+            for q in g.colliders:
+                bola(q.bpy_object, g.node.bone_name)
+    return dict(grupos=G, choques=C, vistos=list(arm.get("vrm_vf_raices") or []))
 
 
 def leer_vrm_format(arm):
@@ -6986,6 +7341,8 @@ def leer_vrm_format(arm):
 
 def ajustes(s):
     vf = leer_vrm_format(s.arm) if s.usar_vf else None
+    if vf and s.vf_fis:
+        vf["ficha"]["fis"] = leer_fisica_vf(s.arm)
     return dict(
         vf=vf and vf["ficha"],
         huesos=dict({h.name: h.hueso for h in s.huesos if h.hueso}, **(vf["huesos"] if vf else {})),
@@ -7040,6 +7397,80 @@ def analizar(s, manual):
     return L, H, cand, pad
 
 
+def ver_que_trae(c, s, L, H, pad, cand, todo=False):
+    """parpadeo, boca y pelo con fisica: si ya estan, o si el modelo tiene con que hacerlos"""
+    K = {e.name: e.clave for e in s.expr if e.clave}
+    M = [o for o, k in L if o.type == "MESH" and k == "pesos"]
+    mio = {k for o in M for k in list(o.get("cara_auto") or [])}
+    for o in c.scene.objects:
+        if o.get("cara_auto_malla") == s.arm.name and o.data.shape_keys:
+            mio |= {k.name for k in o.data.shape_keys.key_blocks[1:]}
+    R = {}
+    for q, ks in (("parp", ("blink", "blink_l", "blink_r")), ("boca", ("a", "i", "u", "e", "o"))):
+        x = list(dict.fromkeys(y for k in ks if k in K for y in K[k].split(" + ")))
+        if x:
+            R[q] = ["puesto" if set(x) <= mio else "si", ", ".join(x[:5])]
+    n = sum(len(o.data.vertices) for o in M)
+    firma = [s.arm.name, n, len(M)]  # mirar la cara tarda: si es el mismo modelo, sirve lo de antes
+    try:
+        antes = json.loads(s.trae)
+    except ValueError:
+        antes = {}
+    if antes.get("firma") == firma and "nose" not in (antes["cara"] or ["nose"]):
+        cara = antes["cara"]
+    else:
+        cara = None
+    if len(R) < 2 and cara:
+        for q, x in zip(("parp", "boca"), cara):
+            R.setdefault(q, [x, ""])
+    elif len(R) < 2:
+        g = {}
+        pp = s.arm.data.pose_position
+        ap = s.parp_nuevo, s.boca_nueva
+        av = list(AVISOS)
+        try:
+            s.arm.data.pose_position = "REST"
+            c.view_layer.update()
+            s.parp_nuevo = s.boca_nueva = False
+            g = _crear_cara(c, s.arm, M, ver=True) if M and (todo or n < 25000) else {}
+        except Exception as e:  # solo es informacion: si no se puede mirar, no se dice nada
+            print("VER CARA", e)
+        finally:
+            s.parp_nuevo, s.boca_nueva = ap
+            s.arm.data.pose_position = pp
+            AVISOS[:] = av
+        for q, k in (("parp", "parpados"), ("boca", "labios")):
+            if q not in R:
+                R[q] = ["mueve" if g[k] else "dibujo", ""] if k in g else ["nose", ""]
+        cara = ["mueve" if g.get(k) else "dibujo" if k in g else "nose" for k in ("parpados", "labios")]
+    F, _ = fisicas(s.arm, cand, pad, H, s.fis_auto)
+    R["pelo"] = ["si", str(len(F["PELO"]))] if F.get("PELO") else ["no", ""]
+    s.trae = json.dumps(dict(R, firma=firma, cara=cara))
+    if R["parp"][0] == R["boca"][0] == "si":
+        s.extra_cara = False
+    if R["pelo"][0] == "si":
+        s.extra_pelo = False
+
+
+TRAE = {
+    "parp": {
+        "si": ("Parpadeo: ya tiene (%s)", "CHECKMARK"),
+        "puesto": ("Parpadeo: agregado (%s)", "CHECKMARK"),
+        "mueve": ("Parpadeo: no, pero tiene párpados para moverlos", "ADD"),
+        "dibujo": ("Parpadeo: no, y no trae párpados", "X"),
+        "nose": ("Parpadeo: no. Pulsa Revisar para ver si tiene párpados", "QUESTION"),
+    },
+    "boca": {
+        "si": ("Boca: ya tiene (%s)", "CHECKMARK"),
+        "puesto": ("Boca: agregada (%s)", "CHECKMARK"),
+        "mueve": ("Boca: no, pero tiene labios para moverlos", "ADD"),
+        "dibujo": ("Boca: no, es solo un dibujo", "X"),
+        "nose": ("Boca: no. Pulsa Revisar para ver si tiene labios", "QUESTION"),
+    },
+    "pelo": {"si": ("Física en el pelo: ya tiene (%s cadenas)", "CHECKMARK"), "no": ("Física en el pelo: no", "X")},
+}
+
+
 class VU_OT_detectar(bpy.types.Operator):
     bl_idname = "vrm_uni.detectar"
     bl_label = "Detectar"
@@ -7055,7 +7486,7 @@ class VU_OT_detectar(bpy.types.Operator):
                 or (c.object and c.object.type == "ARMATURE" and mallas_de(c.object))
             ):
                 s.arm = elegir(c)
-            L, H, _, _ = analizar(s, {})
+            L, H, cand, pad = analizar(s, {})
         except Aviso as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
@@ -7077,6 +7508,7 @@ class VU_OT_detectar(bpy.types.Operator):
             x = s.expr.add()
             x.name = p
             x.clave = " + ".join(E.get(p) or hc_.get(p) or [])
+        ver_que_trae(c, s, L, H, pad, cand)
         f = faltan(H)
         s.ver_huesos = bool(f)
         s.informe = ""
@@ -7458,6 +7890,7 @@ class VU_OT_revisar(bpy.types.Operator):
         if "A" not in E:
             T.append(traduce("! No hay boca A: necesita una shape key"))
         av = list(AVISOS)
+        ver_que_trae(c, s, L, H, pad, cand, True)
         for n, k in perdidos(L, s.arm, H).items():
             av.append(traduce("%d puntos de %s no siguen a ningún hueso del cuerpo. Pulsa Arreglar") % (len(k), n))
             s.arreglable = True
@@ -8011,6 +8444,8 @@ class VU_OT_pelo(bpy.types.Operator):
             )
             return {"CANCELLED"}
         s.zonas.clear()
+        L_, H_, cand, pad = analizar(s, ajustes(s)["huesos"])
+        ver_que_trae(c, s, L_, H_, pad, cand)
         s.informe = traduce("Pelo con física: %d cadenas nuevas") % n
         self.report({"INFO"}, s.informe)
         return {"FINISHED"}
@@ -8135,7 +8570,7 @@ class VU_OT_llenar(bpy.types.Operator):
     bl_idname = "vrm_uni.llenar"
     bl_label = "Pasar datos a VRM format"
     bl_description = (
-        "Llena los paneles de VRM format con la ficha y los huesos que encontró Model2VRM, para que los cambies antes de exportar. "
+        "Llena los paneles de VRM format con la ficha, los huesos y la física que encontró Model2VRM, para que los cambies antes de exportar. "
         "Si lo pulsas otra vez solo completa lo que esté vacío"
     )
     bl_options = {"REGISTER", "UNDO"}
@@ -8147,6 +8582,8 @@ class VU_OT_llenar(bpy.types.Operator):
                 bpy.ops.vrm_uni.detectar()
             _L, H, _c, _p = analizar(s, {h.name: h.hueso for h in s.huesos if h.hueso})
             llenar_vrm_format(s, H, not s.usar_vf)
+            s.usar_vf = True
+            nf = llenar_fisica_vf(c, s)
         except Aviso as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
@@ -8157,6 +8594,11 @@ class VU_OT_llenar(bpy.types.Operator):
         s.usar_vf = True
         c.view_layer.objects.active = s.arm
         s.informe = traduce("Listo: la ficha y los huesos están en los paneles de VRM format. Lo que cambies ahí sale en el VRM")
+        s.informe += "\n" + (
+            traduce("Física: %d grupos en Spring Bone") % nf
+            if nf
+            else traduce("Física: ya estaba en Spring Bone") if s.vf_fis else traduce("Física: este modelo no tiene")
+        )
         return {"FINISHED"}
 
 
@@ -8301,15 +8743,29 @@ class VU_PT_panel(bpy.types.Panel):
 
         b = sec("ver_extra") if s.arm else None
         if b:
+            try:
+                R = json.loads(s.trae)
+            except ValueError:
+                R = {}
+            for q in [q for q in TRAE if q in R]:
+                t, ic = TRAE[q][R[q][0]]
+                b.label(text=traduce(t) % R[q][1] if "%s" in t else traduce(t), icon=ic)
+            est = {q: R[q][0] for q in TRAE if q in R}
+            b.separator()
             b.label(text=traduce("Apagado = el modelo sale tal como es"))
-            b.prop(s, "extra_cara")
-            f_ = b.column(align=True)
-            f_.enabled = s.extra_cara
-            for p in ("parp_nuevo", "boca_nueva"):
-                r = f_.row()
+            f_ = b.column()
+            f_.enabled = not (est.get("parp") == est.get("boca") == "si")
+            f_.prop(s, "extra_cara")
+            for p, q in (("parp_nuevo", "parp"), ("boca_nueva", "boca")):  # inventar solo donde no hay nada propio
+                if est.get(q) in ("si", "mueve"):
+                    continue
+                r = b.row()
+                r.enabled = s.extra_cara
                 r.separator(factor=2)
                 r.prop(s, p)
-            b.prop(s, "extra_pelo")
+            f_ = b.column()
+            f_.enabled = est.get("pelo") != "si"
+            f_.prop(s, "extra_pelo")
             f_ = b.column()
             f_.enabled = s.extra_cara or s.extra_pelo
             f_.operator("vrm_uni.extras", icon="ADD")
