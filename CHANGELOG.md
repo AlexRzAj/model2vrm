@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.12.0
+
+- **Blink and mouth are now two separate options**, each with its own "make new ones" box, which only appears when the model has nothing of its own.
+- **Face sheets**: when a texture has the whole face drawn several times, the closed eyes, winks and open mouth in it are used for blink and talking.
+- Fixed: a texture shared by many parts could be taken for a face sheet, which broke the face. Detecting a model no longer changes it.
+- Fixed: hair physics could take part of the face with it.
+- `Cerrado` and `Ojos cerrados` are recognized as blink.
+- Detection is much faster on models with very large textures.
+
+## 2.11.0
+
+- **Less hair clipping**: the torso and shoulders now get collision spheres that follow the clothes, so long hair rests on them instead of going through.
+- **Optional extras** shows what the model already has (blink, mouth, hair physics) and whether it has eyelids or lips to move, so there is no guessing.
+- **Send data to VRM format** also fills Spring Bone: springs and colliders, in 0.x and 1.0. Changes made there are exported. Hair added later is included the next time the button is pressed.
+
+## 2.10.0
+
+- **Send data to VRM format**: fills the info and humanoid bones in the VRM format panels, on your model and before exporting. What you change there (name, authors, thumbnail, permissions, bones) goes into the exported VRM, in 0.x and 1.0.
+- The button only appears when the VRM format extension is installed. Pressing it again never overwrites your changes.
+
+## 2.9.0
+
+- **Open the VRM in Blender**: after exporting, opens the result in its own scene without touching your model.
+- Works with the **VRM format** extension when it is installed: the opened VRM keeps its humanoid bones, expressions, physics and MToon materials editable in its panels, and a button runs its **Check VRM Model**. The extension is optional; without it the VRM opens for viewing only.
+
 ## 2.8.0
 
 - New **Fix what can be fixed** button under **2. Check**. It corrects weights where the check found problems, tests again, and keeps only the changes that help: hair or parts tied to a loose bone, seams that open, parts that follow the wrong bone, stretched cloth. The shape of the model does not change.

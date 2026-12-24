@@ -52,6 +52,12 @@ Cada zona del cuerpo sale como **bien**, **revisar** o **mal**. Pulsa **Ver** y 
 
 Si algo falla, **Arreglar lo que se pueda** corrige los pesos, vuelve a probar y deja solo los cambios que mejoran. La forma del modelo no cambia, y se deshace con Ctrl+Z.
 
+### Junto con VRM format
+
+Con la extensión [VRM format](https://extensions.blender.org/add-ons/vrm/) instalada, **Pasar datos a VRM format** llena sus paneles **Meta**, **Humanoid** y **Spring Bone** antes de exportar. Cambia ahí lo que quieras y Model2VRM exporta con esos valores.
+
+Después de exportar, **Abrir el VRM en Blender** muestra el resultado en una escena aparte. Si tienes la extensión [VRM format](https://extensions.blender.org/add-ons/vrm/), puedes editar en sus paneles los huesos, expresiones, física y materiales del VRM, y **Revisar con VRM format** corre su propia revisión. Es opcional: Model2VRM exporta sin ella.
+
 Encuentra:
 
 - tela o piel que se estira demasiado,
