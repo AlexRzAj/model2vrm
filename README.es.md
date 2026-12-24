@@ -5,7 +5,7 @@
 # Model2VRM
 
 Un add-on gratis para Blender que convierte un modelo 3D humanoide en un avatar VRM para VSeeFace y otras apps de VTuber.
-Si el modelo no trae huesos, se los arma. No necesitas Unity ni internet.
+Si el modelo no trae huesos, se los arma. No necesitas Unity, UniVRM ni internet.
 
 > **Beta.** Funciona con modelos muy distintos, pero no con todos. Revisa siempre el resultado y [reporta](../../issues) los modelos que fallen, por favor.
 
@@ -16,8 +16,8 @@ Si el modelo no trae huesos, se los arma. No necesitas Unity ni internet.
 - **Abre** `.blend`, `.fbx`, `.obj`, `.dae` y `.glb`, y busca cerca las texturas perdidas.
 - **Huesos:** reconoce Mixamo, Rigify, VRoid, Unreal, 3ds Max Biped y rigs sin nombres. Si no hay, crea el esqueleto y los pesos.
 - **Cara:** mueve los párpados y labios que tu modelo ya tiene, o usa sus shape keys y hojas de caras.
-- **Física:** pelo, faldas, listones y capas, con colisiones con el cuerpo.
-- **Exporta:** pose en T, sombra toon, contorno, miniatura y ficha del modelo, todo en un archivo VRM 0.x.
+- **Física:** pelo, faldas, listones, capas y colas, con colisiones con el cuerpo.
+- **Exporta:** pose en T, sombra toon, contorno, miniatura y ficha del modelo, en VRM 0.x, VRM 1.0 o los dos a la vez.
 - **Tu archivo está a salvo:** la exportación trabaja sobre una copia temporal.
 
 ![Expresiones exportadas desde las shape keys del modelo](docs/expressions.png)
@@ -37,30 +37,59 @@ Necesitas Blender 4.2 o más nuevo.
 |---|---|---|
 | 1 | **Abrir modelo** | Carga el archivo. Sáltalo si tu modelo ya está abierto. |
 | 2 | **Crear esqueleto** | Solo aparece cuando el modelo no trae huesos. |
-| 3 | **Expresiones > Crear parpadeo y boca** | Solo si tu modelo aún no tiene expresiones. |
-| 4 | **2. Revisar** | Dice qué se va a exportar y qué problemas hay. |
-| 5 | **3. Exportar VRM** | Guarda el `.vrm`. |
+| 3 | **Opcionales** | Todo viene apagado. Marca solo lo que quieras agregar y pulsa **Agregar lo marcado**. |
+| 4 | **2. Revisar** | Dice qué se va a exportar y hace la prueba de movimiento. |
+| 5 | **3. Exportar VRM** | Guarda el `.vrm`. La versión se elige en **Formato**, justo debajo. |
 
 Si tu modelo ya trae huesos, pulsa **1. Detectar** en vez del paso 2.
 
 **Para que salga mejor,** el personaje debe estar de pie, mirando al frente (vista Front) y con los brazos separados del cuerpo, en T o en A.
 
+### La prueba de movimiento
+
+**2. Revisar** dobla una copia de tu modelo en 8 poses: brazos abajo, brazos arriba, codos, agachado, un lado a la vez, cabeza y cintura.
+Cada zona del cuerpo sale como **bien**, **revisar** o **mal**. Pulsa **Ver** y Blender pone a tu modelo en la pose que falla, con los puntos del problema seleccionados.
+
+Si algo falla, **Arreglar lo que se pueda** corrige los pesos, vuelve a probar y deja solo los cambios que mejoran. La forma del modelo no cambia, y se deshace con Ctrl+Z.
+
+Encuentra:
+
+- tela o piel que se estira demasiado,
+- costuras que se abren,
+- partes que siguen al hueso equivocado, como un cuello de camisa que gira con la cabeza.
+
+No te dice si una pose se ve natural, y se le pueden escapar articulaciones tiesas. Tus ojos tienen la última palabra.
+
+### ¿Qué formato elijo?
+
+- **VRM 0.x** (el normal): es el único que abre VSeeFace, y casi todos los demás programas también lo leen.
+- **VRM 1.0**: el estándar nuevo, para programas como Warudo y VNyan.
+- **Los dos**: guarda `nombre.vrm` (0.x) y `nombre_vrm1.vrm` (1.0).
+
 ## Cómo decide
 
 ![Diagrama de las decisiones del add-on](docs/how-it-decides-es.png)
 
-Los ojos y bocas pintados no se tocan. Si quieres probar con unos nuevos, prende **Inventar párpados si no tiene** o **Inventar boca si no tiene** en Expresiones, y revisa cómo quedan.
+### Opcionales
+
+Si tu modelo no trae algo, Model2VRM no se lo agrega a menos que se lo pidas. En **Opcionales** puedes prender:
+
+- **Parpadeo y boca:** mueve los párpados y labios que el modelo ya trae. Debajo también puedes probar párpados o boca nuevos para caras pintadas.
+- **Física en el pelo:** para modelos con huesos cuyo pelo está fijo a la cabeza. Le crea cadenas al pelo que cuelga y no toca lo demás.
+
+Revisa cómo quedan y, si no te gustan, deshaz con Ctrl+Z.
 
 ## Límites conocidos
 
-- Solo exporta VRM 0.x, no VRM 1.0.
 - Los esqueletos que crea no tienen huesos en los dedos.
-- A los modelos que ya traen huesos no les agrega huesos nuevos de pelo o falda. Sí puedes marcar los que ya tengan como física.
+- A los modelos que ya traen huesos no les agrega huesos nuevos de falda, capa o cola. Sí puedes marcar los que ya tengan como física.
+- Los modelos sin huesos deben estar de pie, en T o en A. No puede deshacer una pose dramática.
+- Con más de unos 250 mil puntos, crear el esqueleto se vuelve lento. Reduce antes el modelo con Decimate.
 - Solo humanoides: nada de cuatro patas.
 - Los materiales procedurales, las partículas de pelo y las simulaciones no caben en un VRM. Hornéalos antes.
 - Los ojos pintados sobre una superficie curva se quedan fijos.
 
-Si necesitas VRM 1.0, importar VRM o control manual completo, usa el excelente [VRM Add-on for Blender](https://github.com/saturday06/VRM-Addon-for-Blender).
+Si necesitas importar archivos VRM o control manual completo, usa el excelente [VRM Add-on for Blender](https://github.com/saturday06/VRM-Addon-for-Blender).
 
 ## Respeta a los artistas
 

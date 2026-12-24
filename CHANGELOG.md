@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.8.0
+
+- New **Fix what can be fixed** button under **2. Check**. It corrects weights where the check found problems, tests again, and keeps only the changes that help: hair or parts tied to a loose bone, seams that open, parts that follow the wrong bone, stretched cloth. The shape of the model does not change.
+- **2. Check** now counts the points that do not follow any body bone.
+
+## 2.7.0
+
+- **Tails**: Create skeleton finds a tail that starts at the back of the hips, separate or joined to the body, and gives it one chain with physics.
+- A tail to one side no longer triggers the unusable pose warning.
+- **Loose textures**: if a material arrives without an image and there is a texture with its name next to the model (`Femme_Tail_BaseColor.png` for `Tail`), it is added on open. Materials left without a texture are listed.
+
+## 2.6.1
+
+- A-pose models with wide clothes: the arm now turns from inside the shoulder, so a lowered arm hangs in one line instead of looking broken.
+
+## 2.6.0
+
+Better results when creating the skeleton of models with many layers of clothes.
+
+- Arms: in A-pose models the shoulder no longer ends up outside the body, and a cuff or glove is not mistaken for the elbow.
+- Clothes: covered skin moves with the cloth on top of it, so it does not poke through. Cuffs, sleeves and straps are no longer hidden by mistake.
+- Buttons, zippers, pockets and belts follow the piece they sit on.
+- Hair made of many strands shares a few bone chains, so strands no longer split apart.
+- Optional eyelids use the eyelashes of the model instead of drawing new ones.
+
+## 2.5.1
+
+- **Create skeleton** now warns before starting if the model is too heavy or its pose cannot be used, instead of freezing Blender.
+
+## 2.5.0
+
+- New **Optional extras** section. Everything is off by default: the model stays as it is unless you ask.
+- Optional hair physics for models with bones whose hair is fixed to the head.
+
+## 2.4.0
+
+- Movement test inside **2. Check**: bends the model in 8 poses and shows where it breaks.
+- Thigh skin that is sewn to the legs no longer stays behind with the hips.
+
+## 2.3.0
+
+- Exports VRM 1.0 as well as VRM 0.x, or both at once.
+
 ## 2.2.0 - first public beta
 
 - Interface in English and Spanish.
