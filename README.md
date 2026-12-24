@@ -50,6 +50,8 @@ If your model already has bones, press **1. Detect** instead of step 2.
 **2. Check** bends a copy of your model in 8 poses: arms down, arms up, elbows, crouch, one side at a time, head and waist.
 Each body area gets **good**, **check** or **bad**. Press **Show** and Blender puts your model in the pose that fails, with the problem vertices selected.
 
+If something fails, **Fix what can be fixed** corrects the weights, tests again and keeps only the changes that help. The shape of the model does not change, and Ctrl+Z undoes it.
+
 It finds:
 
 - cloth or skin that stretches too much,

@@ -50,6 +50,8 @@ Si tu modelo ya trae huesos, pulsa **1. Detectar** en vez del paso 2.
 **2. Revisar** dobla una copia de tu modelo en 8 poses: brazos abajo, brazos arriba, codos, agachado, un lado a la vez, cabeza y cintura.
 Cada zona del cuerpo sale como **bien**, **revisar** o **mal**. Pulsa **Ver** y Blender pone a tu modelo en la pose que falla, con los puntos del problema seleccionados.
 
+Si algo falla, **Arreglar lo que se pueda** corrige los pesos, vuelve a probar y deja solo los cambios que mejoran. La forma del modelo no cambia, y se deshace con Ctrl+Z.
+
 Encuentra:
 
 - tela o piel que se estira demasiado,
