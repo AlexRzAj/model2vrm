@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.12.1
+
+- Fixed: flat eyes turned in place instead of looking around. If the model has its own shape keys to move each eye (`L left`, `R left`, `L up`...), those are used for the gaze.
+- **Optional extras** says under each option what it will do. If the model only has a drawn mouth or eyes, there is a single option: put new ones on top. What the model already has is no longer listed as an option.
+
 ## 2.12.0
 
 - **Blink and mouth are now two separate options**, each with its own "make new ones" box, which only appears when the model has nothing of its own.

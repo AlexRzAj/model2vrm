@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 12, 0),
+    "version": (2, 12, 1),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -34,6 +34,16 @@ MARCA = "model2vrm 2.12"
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
 EN = {
+    "Experimental: puede no calzar. Ctrl+Z": "Experimental: may not fit. Undo: Ctrl+Z",
+    "Mueve los párpados que ya trae": "Moves the eyelids it already has",
+    "Usa los ojos cerrados de su textura": "Uses the closed eyes in its texture",
+    "Lo vuelve a crear": "Makes it again",
+    "Solo si trae párpados propios": "Only if it has its own eyelids",
+    "Mueve los labios que ya trae": "Moves the lips it already has",
+    "Usa las bocas de su textura": "Uses the mouths in its texture",
+    "La vuelve a crear": "Makes it again",
+    "Solo si trae labios propios": "Only if it has its own lips",
+    "Le crea huesos para que se mueva": "Creates bones so it can move",
     "Parpadeo: no, pero su hoja trae ojos cerrados": "Blink: no, but its face sheet has closed eyes",
     "Boca: no, pero su hoja trae bocas dibujadas": "Mouth: no, but its face sheet has mouths",
     "Crea el parpadeo moviendo los párpados que el modelo ya trae, o con los ojos cerrados de su hoja de dibujos": "Creates the blink by moving the eyelids the model already has, or with the closed eyes in its face sheet",
@@ -49,7 +59,7 @@ EN = {
     "Boca: ya tiene (%s)": "Mouth: already there (%s)",
     "Boca: agregada (%s)": "Mouth: added (%s)",
     "Boca: no, pero tiene labios para moverlos": "Mouth: no, but it has lips to move",
-    "Boca: no, es solo un dibujo": "Mouth: no, it is only drawn",
+    "Boca: es un dibujo, no se mueve": "Mouth: it is a drawing, it does not move",
     "Boca: no. Pulsa Revisar para ver si tiene labios": "Mouth: no. Press Check to look for lips",
     "Física en el pelo: ya tiene (%s cadenas)": "Hair physics: already there (%s chains)",
     "Física en el pelo: no": "Hair physics: no",
@@ -180,13 +190,13 @@ EN = {
     "No encuentro la cabeza: revisa la lista de huesos": "Head not found: check the bone list",
     "Ninguna malla sigue a la cabeza: faltan pesos": "No mesh follows the head: weights are missing",
     "No veo la cara de frente": "Could not see the face from the front",
-    'Este modelo no trae párpados propios: no le inventé ninguno. Si quieres probar, prende "Inventar párpados"': 'This model has no eyelids of its own, so none were added. To try it, turn on "Add eyelids"',
+    'Este modelo no trae párpados propios: no le inventé ninguno. Si quieres probar, marca "Poner párpados nuevos encima"': 'This model has no eyelids of its own, so none were added. To try it, check "Put new eyelids on top"',
     "parpadeo ": "blink ",
     "moviendo sus párpados": "moving its own eyelids",
     "con párpados nuevos": "with new eyelids",
     "No encontré los ojos, así que no hay parpadeo": "Eyes not found, so there is no blink",
     "boca moviendo sus labios": "mouth moving its own lips",
-    'La boca de este modelo es solo un dibujo: no le inventé otra. Si quieres probar, prende "Inventar boca"': 'This model\'s mouth is only painted, so no new one was added. To try it, turn on "Add a mouth"',
+    'La boca de este modelo es solo un dibujo: no le inventé otra. Si quieres probar, marca "Poner una boca nueva encima"': 'This model\'s mouth is only painted, so no new one was added. To try it, check "Put a new mouth on top"',
     "No vi una boca pintada: puse una donde suele ir, revísala": "No painted mouth found: placed one where it usually goes, please check it",
     "boca nueva encima de la pintada": "new mouth over the painted one",
     "Escribe - para no usar ninguno": "Type - to use none",
@@ -218,9 +228,9 @@ EN = {
     "Saturación": "Saturation",
     "Contraste": "Contrast",
     "Textura máxima": "Max texture size",
-    "Inventar párpados si no tiene": "Add eyelids if it has none",
+    "Poner párpados nuevos encima": "Put new eyelids on top",
     "Para ojos pintados o sin párpado propio: pone unos nuevos encima. Puede no calzar con todos los modelos, revísalo": "For painted eyes or eyes without lids: puts new ones on top. It may not fit every model, check the result",
-    "Inventar boca si no tiene": "Add a mouth if it has none",
+    "Poner una boca nueva encima": "Put a new mouth on top",
     "Para bocas pintadas: borra la línea y pone una nueva encima. Puede no calzar con todos los modelos, revísala": "For painted mouths: erases the line and puts a new one on top. It may not fit every model, check the result",
     "Con física en pelo, falda y listones": "Physics for hair, skirt and ribbons",
     "Al crear el esqueleto, pone cadenas de huesos a las coletas largas, corbatas y faldas que sean piezas sueltas": "When creating the skeleton, adds bone chains to long ponytails, ties and skirts that are separate pieces",
@@ -913,11 +923,40 @@ def claves(L):
     return R
 
 
+LADO_OJO = [("l", "left", "izq", "izquierdo"), ("r", "right", "der", "derecho")]
+HACIA = {
+    "lookleft": ("left", "izq", "izquierda"),
+    "lookright": ("right", "der", "derecha"),
+    "lookup": ("up", "arriba"),
+    "lookdown": ("down", "abajo"),
+}
+
+
+def mirada(por):
+    """shape keys de mirada hechas por separado para cada ojo ("L left" y "R left", "eye_up_L"...): {gesto: [claves]}"""
+    R = {}
+    for p, ds in HACIA.items():
+        q = []
+        for ls in LADO_OJO:
+            q += [
+                por[n]
+                for x in ("", "eye", "look", "eyelook", "pupil", "iris", "ojo")
+                for l in ls
+                for d in ds
+                for n in (l + x + d, x + l + d, x + d + l)
+                if n in por
+            ][:1]
+        if len(set(q)) == 2:
+            R[p] = q
+    return R if len(R) == 4 else {}
+
+
 def expresiones(K, manual):
     """[(nombre, preset, [claves])]"""
     por = {}
     for k in K:
         por.setdefault(nk(k), k)
+    mi_ = mirada(por)
     F = [("Neutral", "neutral", [])]
     dado = {}
     usa = set()
@@ -933,7 +972,7 @@ def expresiones(K, manual):
                 avisar(traduce('Expresión %s: no existe la shape key o cara "%s"') % (n, mal[0]))
             dado[p] = [x for x in q if x in K]
         else:
-            dado[p] = next(([por[a]] for a in al.replace("_", "").split() if a in por), [])
+            dado[p] = next(([por[a]] for a in al.replace("_", "").split() if a in por), None) or mi_.get(p, [])
         usa |= set(dado[p])
     ar = {a: por[a.lower()] for a in ARKIT if a.lower() in por}
     for l, s in (("L", "_L"), ("R", "_R")):  # variantes tipo eyeBlink_L
@@ -958,6 +997,33 @@ def expresiones(K, manual):
             F.append((n, "unknown", [k]))
             ya.add(n.lower())
     return F
+
+
+def ojos_por_claves(arm, L, H, manual):
+    """True si conviene mirar con las shape keys del modelo y no girando los huesos: los ojos son laminas
+    planas con el eje en el centro (al girar solo se tuercen) y el modelo trae las cuatro direcciones"""
+    if "leftEye" not in H or "rightEye" not in H:
+        return False
+    E = {p: k for _, p, k in expresiones(claves(L), manual) if p in HACIA}
+    if not all(E.get(p) for p in HACIA):
+        return False
+    for e in ("leftEye", "rightEye"):
+        Q = []
+        for o, _ in L:
+            g = o.vertex_groups.get(H[e]) if o.type == "MESH" else None
+            if g:
+                Q += [
+                    o.matrix_world @ v.co for v in o.data.vertices if any(x.group == g.index and x.weight > 0.3 for x in v.groups)
+                ]
+        if len(Q) < 3:
+            return False
+        Q = np.array(Q)
+        c = (Q.min(0) + Q.max(0)) / 2
+        t = np.linalg.svd(Q - Q.mean(0), compute_uv=False)
+        an = np.ptp(Q, axis=0).max()
+        if t[2] > 0.12 * t[0] or np.linalg.norm(np.array(arm.matrix_world @ arm.data.bones[H[e]].head_local) - c) > 0.6 * an:
+            return False
+    return True
 
 
 # =============================== FISICAS ===============================
@@ -1585,7 +1651,7 @@ def lineal(c):
     return [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c[:3]]
 
 
-def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, nodos, ficha={}):
+def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, nodos, ficha={}, xr=90):
     """escribe los mismos datos con las extensiones de VRM 1.0.   nodos: nodo de cada malla"""
     PULGAR = {"ThumbProximal": "ThumbMetacarpal", "ThumbIntermediate": "ThumbProximal"}
     hueso = lambda h: next((h.replace(a, b) for a, b in PULGAR.items() if h.endswith(a)), h)
@@ -1610,7 +1676,7 @@ def extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, no
             while n in otras or n in PRE1.values() or n == "surprised":
                 n += "_"
             otras[n] = x
-    rango = dict(inputMaxValue=90, outputScale=10 if ojos else 1)
+    rango = dict(inputMaxValue=xr, outputScale=10 if ojos else 1)
     m1 = dict(
         name=meta["title"],
         version=meta["version"],
@@ -1805,6 +1871,11 @@ def construir(arm, S, salida):
     for e in ("leftEye", "rightEye"):
         if e in H and H[e] not in nec:
             H.pop(e)  # hueso de ojo que no mueve nada
+    por_claves = ojos_por_claves(arm, L, H, S["expr"])
+    if por_claves:
+        print("OJOS: miran con sus shape keys, no girando")
+        H.pop("leftEye")
+        H.pop("rightEye")
     f = faltan(H)
     if f:
         raise Aviso(traduce("Faltan huesos por asignar: ") + ", ".join(bonito(x) for x in f))
@@ -2637,9 +2708,11 @@ def construir(arm, S, salida):
     if foto < 0:
         meta.pop("texture")
     ojos = "leftEye" in H and "rightEye" in H
-    cur = dict(curve=[0, 0, 0, 1, 1, 1, 1, 0], xRange=90, yRange=10 if ojos else 1)
+    cur = dict(curve=[0, 0, 0, 1, 1, 1, 1, 0], xRange=30 if por_claves else 90, yRange=10 if ojos else 1)
     if uno:
-        extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:], vf.get("m1", {}))
+        extensiones_vrm1(
+            j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:], vf.get("m1", {}), 30 if por_claves else 90
+        )
     else:
         j["extensions"] = {
             "VRM": dict(
@@ -6319,7 +6392,9 @@ def _crear_cara(c, a, L, ver=False):
     pro = c.scene.vrm_uni
     if len(REG) == 2 and not ya & {"blink", "blink_l"} and any(v[3] != "malla" for v in REG.values()) and not pro.parp_nuevo:
         avisar(
-            traduce('Este modelo no trae párpados propios: no le inventé ninguno. Si quieres probar, prende "Inventar párpados"')
+            traduce(
+                'Este modelo no trae párpados propios: no le inventé ninguno. Si quieres probar, marca "Poner párpados nuevos encima"'
+            )
         )
     elif len(REG) == 2 and not ya & {"blink", "blink_l"}:
         for l, (X, U_, A_, met) in REG.items():
@@ -6640,7 +6715,9 @@ def _crear_cara(c, a, L, ver=False):
             info.append(traduce("boca moviendo sus labios"))
         elif not pro.boca_nueva:
             avisar(
-                traduce('La boca de este modelo es solo un dibujo: no le inventé otra. Si quieres probar, prende "Inventar boca"')
+                traduce(
+                    'La boca de este modelo es solo un dibujo: no le inventé otra. Si quieres probar, marca "Poner una boca nueva encima"'
+                )
             )
         else:
             V_ = np.where(np.isfinite(YF), _hsv(CF)[2], np.nan)
@@ -7213,12 +7290,12 @@ class VU_ajustes(bpy.types.PropertyGroup):
         description="Si el pelo está pegado a la cabeza, le crea huesos para que se mueva",
     )
     parp_nuevo: BoolProperty(
-        name="Inventar párpados si no tiene",
+        name="Poner párpados nuevos encima",
         default=False,
         description="Para ojos pintados o sin párpado propio: pone unos nuevos encima. Puede no calzar con todos los modelos, revísalo",
     )
     boca_nueva: BoolProperty(
-        name="Inventar boca si no tiene",
+        name="Poner una boca nueva encima",
         default=False,
         description="Para bocas pintadas: borra la línea y pone una nueva encima. Puede no calzar con todos los modelos, revísala",
     )
@@ -7699,7 +7776,7 @@ TRAE = {
         "puesto": ("Boca: agregada (%s)", "CHECKMARK"),
         "mueve": ("Boca: no, pero tiene labios para moverlos", "ADD"),
         "hoja": ("Boca: no, pero su hoja trae bocas dibujadas", "ADD"),
-        "dibujo": ("Boca: no, es solo un dibujo", "X"),
+        "dibujo": ("Boca: es un dibujo, no se mueve", "X"),
         "nose": ("Boca: no. Pulsa Revisar para ver si tiene labios", "QUESTION"),
     },
     "pelo": {"si": ("Física en el pelo: ya tiene (%s cadenas)", "CHECKMARK"), "no": ("Física en el pelo: no", "X")},
@@ -8608,6 +8685,20 @@ class VU_OT_cara(bpy.types.Operator):
         return {"FINISHED"}
 
 
+HARA = {  # lo que hace cada casilla, a la vista
+    "nuevo": "Experimental: puede no calzar. Ctrl+Z",
+    "parp_mueve": "Mueve los párpados que ya trae",
+    "parp_hoja": "Usa los ojos cerrados de su textura",
+    "parp_puesto": "Lo vuelve a crear",
+    "parp_nose": "Solo si trae párpados propios",
+    "boca_mueve": "Mueve los labios que ya trae",
+    "boca_hoja": "Usa las bocas de su textura",
+    "boca_puesto": "La vuelve a crear",
+    "boca_nose": "Solo si trae labios propios",
+    "pelo": "Le crea huesos para que se mueva",
+}
+
+
 class VU_OT_extras(bpy.types.Operator):
     bl_idname = "vrm_uni.extras"
     bl_label = "Agregar lo marcado"
@@ -8617,6 +8708,15 @@ class VU_OT_extras(bpy.types.Operator):
     def execute(self, c):
         s = c.scene.vrm_uni
         T = []
+        try:
+            est = {q: v[0] for q, v in json.loads(s.trae).items()}
+        except ValueError:
+            est = {}
+        for p, q, inv in (("extra_parp", "parp", "parp_nuevo"), ("extra_boca", "boca", "boca_nueva")):
+            if est.get(q) == "dibujo":  # ahi solo se ve la casilla de poner algo nuevo
+                setattr(s, p, getattr(s, inv))
+            elif est.get(q) in ("mueve", "hoja"):  # usa lo suyo, sin inventar
+                setattr(s, inv, False)
         for si, op in ((s.extra_parp or s.extra_boca, bpy.ops.vrm_uni.cara), (s.extra_pelo, bpy.ops.vrm_uni.pelo)):
             if not si:
                 continue
@@ -8988,20 +9088,23 @@ class VU_PT_panel(bpy.types.Panel):
             est = {q: R[q][0] for q in TRAE if q in R}
             b.separator()
             b.label(text=traduce("Apagado = el modelo sale tal como es"))
-            for p, q, inv in (("extra_parp", "parp", "parp_nuevo"), ("extra_boca", "boca", "boca_nueva")):
-                f_ = b.column()
-                f_.enabled = est.get(q) != "si"
-                f_.prop(s, p)
-                if est.get(q) in ("dibujo", "nose", "puesto"):  # inventar solo donde no hay nada propio
-                    r = b.row()
-                    r.enabled = getattr(s, p)
-                    r.separator(factor=2)
-                    r.prop(s, inv)
+            hay = False
+            for p, q, inv in (
+                ("extra_parp", "parp", "parp_nuevo"),
+                ("extra_boca", "boca", "boca_nueva"),
+                ("extra_pelo", "pelo", ""),
+            ):
+                if est.get(q) == "si":  # ya lo trae: no hay nada que elegir
+                    continue
+                f_ = b.column(align=True)
+                solo = est.get(q) == "dibujo" and inv  # nada propio que usar: la unica opcion es poner algo nuevo
+                f_.prop(s, inv if solo else p)
+                f_.label(
+                    text=traduce(HARA["nuevo" if solo else q if q == "pelo" else q + "_" + est.get(q, "nose")]), icon="BLANK1"
+                )
+                hay |= getattr(s, inv if solo else p)
             f_ = b.column()
-            f_.enabled = est.get("pelo") != "si"
-            f_.prop(s, "extra_pelo")
-            f_ = b.column()
-            f_.enabled = s.extra_parp or s.extra_boca or s.extra_pelo
+            f_.enabled = hay
             f_.operator("vrm_uni.extras", icon="ADD")
         b = sec("ver_huesos")
         if b:
