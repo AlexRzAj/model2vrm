@@ -52,6 +52,12 @@ Each body area gets **good**, **check** or **bad**. Press **Show** and Blender p
 
 If something fails, **Fix what can be fixed** corrects the weights, tests again and keeps only the changes that help. The shape of the model does not change, and Ctrl+Z undoes it.
 
+### Together with VRM format
+
+With the [VRM format](https://extensions.blender.org/add-ons/vrm/) extension installed, **Send data to VRM format** fills its **Meta**, **Humanoid** and **Spring Bone** panels before you export. Change what you want there and Model2VRM exports with those values.
+
+After exporting, **Open the VRM in Blender** shows the result in its own scene. If you have the [VRM format](https://extensions.blender.org/add-ons/vrm/) extension, the bones, expressions, physics and materials of the VRM can then be edited in its panels, and **Check with VRM format** runs its own check. It is optional: Model2VRM exports without it.
+
 It finds:
 
 - cloth or skin that stretches too much,
@@ -74,7 +80,7 @@ It does not tell you if a pose looks natural, and it can miss stiff joints. Your
 
 If your model does not have something, Model2VRM does not add it unless you ask. In **Optional extras** you can turn on:
 
-- **Blink and mouth:** moves the eyelids and lips the model already has. Below it, you can also try new eyelids or a new mouth for painted faces.
+- **Blink** and **Mouth**, separately: they move the eyelids and lips the model already has, or use the closed eyes and mouths drawn in its own texture. If it has none, you can also try new ones.
 - **Hair physics:** for models with bones whose hair is fixed to the head. It creates bone chains for the hanging hair and leaves the rest alone.
 
 Check how they look, and undo with Ctrl+Z if you do not like them.
