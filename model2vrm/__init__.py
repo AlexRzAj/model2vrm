@@ -10,7 +10,7 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 13, 1),
+    "version": (2, 13, 2),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
@@ -319,6 +319,7 @@ EN = {
     "1. Detectar": "1. Detect",
     "2. Revisar": "2. Check",
     "3. Exportar VRM": "3. Export VRM",
+    "El modelo trae una sola boca abierta (%s): las demás vocales usan esa, abriendo menos": "The model has a single open mouth (%s): the other vowels use it too, opening less",
     "Las demás shape keys salen con su nombre": "Other shape keys keep their own name",
     "Marcar huesos seleccionados (Pose Mode):": "Mark selected bones (Pose Mode):",
     "Sin física": "No physics",
@@ -2628,6 +2629,14 @@ def construir(arm, S, salida):
         if n in cara and not mv:
             continue  # es la cara de reposo
         E.append(dict(name=n, presetName=p, binds=bi, materialValues=mv, isBinary=bool(mv)))
+    V = {e["presetName"]: e for e in E if e["presetName"] in ("a", "i", "u", "e", "o")}
+    con = [p for p, e in V.items() if e["binds"] or e["materialValues"]]
+    if len(con) == 1 and V[con[0]]["binds"] and not V[con[0]]["materialValues"]:
+        # una sola boca abierta: las demas vocales la usan tambien, abriendo menos. Si no, al hablar casi no se mueve
+        for p, x in (("a", 1), ("i", 0.35), ("u", 0.35), ("e", 0.6), ("o", 1)):
+            if p in V and p != con[0] and (S["expr"].get(p) or "") != "-":
+                V[p]["binds"] = [dict(b, weight=round(b["weight"] * x)) for b in V[con[0]]["binds"]]
+        avisar(traduce("El modelo trae una sola boca abierta (%s): las demás vocales usan esa, abriendo menos") % con[0].upper())
     # fisicas y bolitas de choque
     cho = []
     C = {}
@@ -5269,11 +5278,17 @@ def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
     enc = {}
     doble = {}
     for v in q.tolist():
-        d = Vector(-nv[v])  # tela con forro: las dos caras van iguales
-        c, _n, i, _d = arbol.ray_cast(Vector(pu[v]) + d * 0.0003 * H, d, 0.008 * H)
-        if c is not None and not (set(tri[i].tolist()) & vec.get(v, {v})) and not no[tri[i]].any() and N_[i] @ nv[v] < -0.3:
-            g = 1 / (np.linalg.norm(pu[tri[i]] - np.array(c), axis=1) + 1e-4 * H)
-            doble[v] = (tri[i], g / g.sum())
+        d = Vector(-nv[v])  # tela con forro: las dos caras van iguales, aunque entre medio se cuele la camisa
+        o = Vector(pu[v]) + d * 0.0003 * H
+        for _ in range(4):
+            c, _n, i, _d = arbol.ray_cast(o, d, 0.01 * H)
+            if c is None or (c - Vector(pu[v])).length > 0.01 * H or set(tri[i].tolist()) & vec.get(v, {v}):
+                break
+            if not no[tri[i]].any() and N_[i] @ nv[v] < -0.15 and isla[tri[i][0]] == isla[v]:
+                g = 1 / (np.linalg.norm(pu[tri[i]] - np.array(c), axis=1) + 1e-4 * H)
+                doble[v] = (tri[i], g / g.sum())
+                break
+            o = c + d * 0.0004 * H
         d = Vector(nv[v])
         o = Vector(pu[v]) + d * 0.0003 * H
         mio = vec.get(v, {v})
@@ -5287,6 +5302,22 @@ def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
                 enc[v] = (t, g / g.sum())
                 break
             o = c + d * 0.0004 * H
+    kd = KDTree(max(len(q), 1))  # forro calcado de la tela: punto con punto, sin mezclar lo de los lados
+    for v in q.tolist():
+        kd.insert(pu[v], v)
+    kd.balance()
+    par = {}
+    for v in q.tolist():
+        for co, k, _d in kd.find_range(pu[v], 0.009 * H):  # del mas cercano al mas lejano
+            if k in vec.get(v, {v}) or k == v or isla[k] != isla[v] or nv[k] @ nv[v] > -0.3:
+                continue
+            r = pu[k] - pu[v]
+            if r @ nv[v] < 0 and r @ nv[k] > 0:  # cada una a la espalda de la otra: es grosor, no dos cosas enfrentadas
+                par[v] = k
+                break
+    for v, k in par.items():
+        if par.get(k) == v:
+            doble[v] = (np.array([k]), np.ones(1))
     for _ in range(6 if doble else 0):
         x = {v: 0.5 * wu[v] + 0.5 * (wu[t] * g[:, None]).sum(0) for v, (t, g) in doble.items()}
         for v, y in x.items():
@@ -5308,6 +5339,9 @@ def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
             for v, y in zip(bor, x):
                 wu[v] = y
         print("VESTIR piel con su ropa", len(enc))
+        for v, k in par.items():  # el cambio gradual pudo separar otra vez la tela de su forro
+            if v < k and par.get(k) == v:
+                wu[v] = wu[k] = (wu[v] + wu[k]) / 2
     from mathutils.bvhtree import BVHTree
 
     gr = tri[~no[tri].any(1)]  # botones, hebillas y medallas: rigidos, pero con el mismo movimiento que la tela de abajo
@@ -5334,6 +5368,32 @@ def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
                     continue  # una pulsera es del brazo aunque el chaleco le quede mas cerca
                 wu[j] = y / y.sum()
                 n += 1
+        # cadenas: eslabones iguales que se tocan. Si cada uno sigue a su pedazo de tela, se sueltan
+        es = [j for j in IS if chica[j[0]] and 6 <= len(j) and not Z["pelo"][j].any() and not suel[j].any()]
+        es = [j for j in es if wu[np.ix_(j, cab)].sum(1).mean() < 0.5 and wu[np.ix_(j, cen)].sum(1).mean() > 0.6]
+        ta = [np.linalg.norm(np.ptp(pu[j], axis=0)) for j in es]
+        ce = np.array([pu[j].mean(0) for j in es]).reshape(-1, 3)
+        ve = [[] for _ in es]
+        for x in range(len(es)):
+            for y in np.flatnonzero(np.linalg.norm(ce - ce[x], axis=1) < 1.1 * ta[x]).tolist():
+                if y > x and len(es[x]) == len(es[y]) and max(ta[x], ta[y]) < 1.4 * min(ta[x], ta[y]):
+                    if np.linalg.norm(pu[es[x]][:, None] - pu[es[y]][None], axis=2).min() < 0.3 * ta[x]:
+                        ve[x].append(y)
+                        ve[y].append(x)
+        ya = set()
+        for x in range(len(es)):
+            gr_ = [x]
+            for y in gr_:
+                gr_ += [k for k in ve[y] if k not in gr_]
+            if x in ya or len(gr_) < 4:
+                continue
+            ya |= set(gr_)
+            w_ = {k: wu[es[k]].mean(0) for k in gr_}
+            for _ in range(4 * len(gr_)):
+                w_ = {k: 0.5 * w_[k] + 0.5 * np.mean([w_[y] for y in ve[k]], axis=0) for k in gr_}
+            for k in gr_:
+                wu[es[k]] = w_[k] / max(w_[k].sum(), 1e-9)
+            print("VESTIR cadena de", len(gr_), "eslabones")
         print("VESTIR adornos con su tela", n)
     if Z["capa"].any():
 
@@ -8939,7 +8999,7 @@ class VU_OT_extras(bpy.types.Operator):
         s = c.scene.vrm_uni
         T = []
         try:
-            est = {q: v[0] for q, v in json.loads(s.trae).items()}
+            est = {q: v[0] for q, v in json.loads(s.trae).items() if q in TRAE and v}
         except ValueError:
             est = {}
         for p, q, inv in (("extra_parp", "parp", "parp_nuevo"), ("extra_boca", "boca", "boca_nueva")):
@@ -8947,6 +9007,8 @@ class VU_OT_extras(bpy.types.Operator):
                 setattr(s, p, getattr(s, inv))
             elif est.get(q) in ("mueve", "hoja"):  # usa lo suyo, sin inventar
                 setattr(s, inv, False)
+            elif est.get(q) == "si":  # ya lo trae y su casilla no se ve: no se vuelve a crear
+                setattr(s, p, False)
         for si, op in ((s.extra_parp or s.extra_boca, bpy.ops.vrm_uni.cara), (s.extra_pelo, bpy.ops.vrm_uni.pelo)):
             if not si:
                 continue

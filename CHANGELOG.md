@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.13.2
+
+- Fixed: **Add what is checked** failed on models that already bring their own blink and mouth but no hair physics.
+- Models with a single open-mouth shape key: the other vowels use it too, opening less. Before, the mouth only moved with that one vowel.
+- **Create skeleton**: a lined jacket keeps its lining inside at the armpit, and the links of a chain move together.
+
 ## 2.13.1
 
 - **Create skeleton**: a jacket that reaches the shoulders is no longer taken for a skirt, so the torso bends with the spine.
