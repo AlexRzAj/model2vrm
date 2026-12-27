@@ -10,14 +10,14 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 13, 0),
+    "version": (2, 13, 1),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
     "description": "Turn any humanoid model into a VRM avatar: skeleton, weights, blink, mouth and physics",
     "doc_url": "https://github.com/AlexRzAj/model2vrm",
 }
-import bpy, sys, os, re, ast, json, struct, math, zlib, copy, subprocess, tempfile, shutil, time
+import bpy, sys, os, re, ast, unicodedata, json, struct, math, zlib, copy, subprocess, tempfile, shutil, time
 import numpy as np
 from bpy.props import (
     StringProperty,
@@ -2854,11 +2854,9 @@ def construir(arm, S, salida):
     if foto < 0:
         meta.pop("texture")
     ojos = "leftEye" in H and "rightEye" in H
-    cur = dict(curve=[0, 0, 0, 1, 1, 1, 1, 0], xRange=30 if por_claves else 90, yRange=10 if ojos else 1)
+    cur = dict(curve=[0, 0, 0, 1, 1, 1, 1, 0], xRange=90 if ojos else 30, yRange=10 if ojos else 1)
     if uno:
-        extensiones_vrm1(
-            j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:], vf.get("m1", {}), 30 if por_claves else 90
-        )
+        extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:], vf.get("m1", {}), 90 if ojos else 30)
     else:
         j["extensions"] = {
             "VRM": dict(
@@ -4145,7 +4143,26 @@ def buscar_ojos(Z):
             q = np.flatnonzero(Z["ojo"] & ((P[:, 0] - x0) * s > 0))
             R[l] = q
         if min(map(len, R.values())) > 3:
-            return R
+            caja = lambda j: (P[j].min(0) + P[j].max(0)) / 2 - [x0, 0, 0]
+            if np.linalg.norm(caja(R["left"]) * [-1, 1, 1] - caja(R["right"])) < 0.012 * H:
+                return R
+            # algo de un solo lado (una curita, un parche) corre el centro: quedan solo las piezas con gemela
+            G = {
+                l: [(caja(j), np.ptp(P[j], axis=0), j) for c in np.unique(Z["isla"][q]) for j in [q[Z["isla"][q] == c]]]
+                for l, q in R.items()
+            }
+            T = {"left": [], "right": []}
+            for a in G["left"]:
+                for b in G["right"]:
+                    if np.linalg.norm(a[0] * [-1, 1, 1] - b[0]) < 0.012 * H and np.abs(a[1] - b[1]).max() < 0.012 * H:
+                        T["left"].append(a[2])
+                        T["right"].append(b[2])
+            if T["left"]:  # la gemela mas grande y lo que tenga encima
+                k = max(range(len(T["left"])), key=lambda i: np.prod(np.sort(np.ptp(P[T["left"][i]], axis=0))[1:]))
+                lo, hi = P[T["left"][k]].min(0) - 0.01 * H, P[T["left"][k]].max(0) + 0.01 * H
+                si = [i for i, j in enumerate(T["left"]) if (P[j].mean(0) > lo).all() and (P[j].mean(0) < hi).all()]
+                T = {l: [v[i] for i in si] for l, v in T.items()}
+                return {l: np.unique(np.concatenate(v)) for l, v in T.items()}
     C = []
     for c in np.unique(Z["isla"]):
         j = np.flatnonzero(Z["isla"] == c)
@@ -4209,7 +4226,7 @@ def anillo_falda(q, H, suelta=False):
     return dict(lineas=LI, ce=ce, z=(hi[2], lo[2]))
 
 
-def buscar_colgantes(Z, seg, cad):
+def buscar_colgantes(Z, seg, cad, homb=1e9):
     """tiras largas que cuelgan (coletas, corbatas, listones) y faldas. seg: huesos del cuerpo; cad: altura de la cadera"""
     P, H, x0 = Z["pu"], Z["H"], centro_x(Z)
     R = []
@@ -4298,7 +4315,7 @@ def buscar_colgantes(Z, seg, cad):
             not pel
             and 0.3 * h < lo[2] - z0 < 0.98 * h
             and lo[2] < cad - 0.035 * H
-            and -0.05 * H < hi[2] - cad < 0.16 * H
+            and -0.05 * H < hi[2] - cad < min(0.16 * H, 0.72 * (homb - cad))  # si llega al hombro es una chaqueta
             and d[0] > 0.15 * H
             and d[1] > 0.07 * H
             and d[2] > 0.045 * H
@@ -4323,7 +4340,7 @@ def buscar_colgantes(Z, seg, cad):
                 or int(j[0]) in usa
                 or d[2] < 0.07 * H
                 or not 0.3 * h < lo[2] - Z["z0"] < 0.9 * h
-                or not -0.05 * H < hi[2] - cad < 0.16 * H
+                or not -0.05 * H < hi[2] - cad < min(0.16 * H, 0.72 * (homb - cad))
                 or abs((lo[0] + hi[0]) / 2 - x0) > 0.03 * H
                 or d[0] < 0.1 * H
                 or d[1] > 0.14 * H
@@ -4637,7 +4654,14 @@ def pesar(L, a):
         for k in x:
             vec.setdefault(int(k), set()).update(int(y) for y in x)
     colg = (
-        buscar_colgantes(Z, [x for i, x in enumerate(seg) if i not in ojo], seg[hu.index("hips")][0][2]) if "hips" in hu else []
+        buscar_colgantes(
+            Z,
+            [x for i, x in enumerate(seg) if i not in ojo],
+            seg[hu.index("hips")][0][2],
+            seg[hu.index("UpperArm")][0][2] if "UpperArm" in hu else 1e9,
+        )
+        if "hips" in hu
+        else []
     )
     suel = Z["capa"] | Z["cola"]
     for t_ in colg:
@@ -5347,7 +5371,8 @@ def poner_colgantes(L, a):
     H = Z["H"]
     hu = {AL.get(pelar(b.name)[1]): b for b in a.data.bones if not pelar(b.name)[0]}
     seg = [(np.array(b.head_local), np.array(b.tail_local)) for b in a.data.bones if AL.get(pelar(b.name)[1]) != "Eye"]
-    T = buscar_colgantes(Z, seg, hu["hips"].head_local.z)
+    homb = [b.head_local.z for b in a.data.bones if AL.get(pelar(b.name)[1]) == "UpperArm"]
+    T = buscar_colgantes(Z, seg, hu["hips"].head_local.z, max(homb, default=1e9))
     C = []
     n = 0
     if sum(t["tipo"] == "Pelo" for t in T) > 4:  # melena de muchos mechones: comparten cadenas, asi no se separan
@@ -5407,11 +5432,14 @@ def poner_colgantes(L, a):
     return [c[0] for c in C]
 
 
+sin_tilde = lambda t: "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
+
+
 def es_ojo(o):
     return bool(
         re.search(
-            r"(^|[^a-z])(r|l|left|right)?_?(eye|ojo|iris|pupil)s?(?!.?(brow|lash|lid))",
-            re.sub(r"(?<=[a-z])(?=[A-Z])", "_", o.name).lower(),
+            r"(^|[^a-z])(r|l|left|right)?_?(eye|ojo|iris|pupil)s?(?!.?(brow|lash|lid|expres))",
+            re.sub(r"(?<=[a-z])(?=[A-Z])", "_", sin_tilde(o.name)).lower(),
         )
     )
 

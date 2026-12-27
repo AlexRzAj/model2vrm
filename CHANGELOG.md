@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.13.1
+
+- **Create skeleton**: a jacket that reaches the shoulders is no longer taken for a skirt, so the torso bends with the spine.
+- **Create skeleton**: eye bones go to the pupils when the face has other pieces named like an eye (expression sheets, blinks).
+- Gaze made with shape keys and no eye bones was almost invisible: it now reaches its limit at 30 degrees instead of 90.
+
 ## 2.13.0
 
 - **Animation rigs**: a mouth that changes its drawing with a controller (UV Warp driven by a bone) now travels to the VRM. Check **Mouth** and the vowels are picked from the model's own drawings.
