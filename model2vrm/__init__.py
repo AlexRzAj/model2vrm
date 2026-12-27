@@ -10,14 +10,14 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 12, 1),
+    "version": (2, 13, 2),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
     "description": "Turn any humanoid model into a VRM avatar: skeleton, weights, blink, mouth and physics",
     "doc_url": "https://github.com/AlexRzAj/model2vrm",
 }
-import bpy, sys, os, re, json, struct, math, zlib, copy, subprocess, tempfile, shutil, time
+import bpy, sys, os, re, ast, unicodedata, json, struct, math, zlib, copy, subprocess, tempfile, shutil, time
 import numpy as np
 from bpy.props import (
     StringProperty,
@@ -29,7 +29,7 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.12"
+MARCA = "model2vrm 2.13"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
@@ -319,6 +319,7 @@ EN = {
     "1. Detectar": "1. Detect",
     "2. Revisar": "2. Check",
     "3. Exportar VRM": "3. Export VRM",
+    "El modelo trae una sola boca abierta (%s): las demás vocales usan esa, abriendo menos": "The model has a single open mouth (%s): the other vowels use it too, opening less",
     "Las demás shape keys salen con su nombre": "Other shape keys keep their own name",
     "Marcar huesos seleccionados (Pose Mode):": "Mark selected bones (Pose Mode):",
     "Sin física": "No physics",
@@ -913,6 +914,47 @@ RESERVA = {
 nk = lambda s: re.sub(r"[\s_.\-]", "", re.sub(r"^VRM\.", "", s)).lower()
 
 
+def ejes_mirada(L):
+    """una sola llave por eje ("Mirada_X" de -1 a 1) -> {malla: {LookLeft...: (llave, signo)}}, el signo sale de hacia donde mueve"""
+    R = {}
+    izq = 0
+    for o, _ in L:
+        a = next((m.object for m in o.modifiers if m.type == "ARMATURE" and m.object), None) if o.type == "MESH" else None
+        if a:  # hacia que lado queda la izquierda del modelo
+            for b in a.data.bones:
+                q = a.data.bones.get(re.sub("left", "Right", b.name, flags=re.I)) or a.data.bones.get(
+                    re.sub(r"([._])L$", r"\1R", b.name)
+                )
+                if q and q != b:
+                    izq += float(np.sign(round((a.matrix_world @ b.head_local).x - (a.matrix_world @ q.head_local).x, 4)))
+            break
+    izq = -1 if izq < 0 else 1
+    for o, _ in L:
+        sk = o.data.shape_keys if o.type == "MESH" else None
+        for k in sk.key_blocks[1:] if sk else []:
+            m = re.fullmatch(
+                r"(?:mirada|mirar|look|gaze|eyes?|pupils?|iris|ojos?|eyelook|lookat)(x|y|h|v|horizontal|vertical)", nk(k.name)
+            )
+            if not m or k.slider_min >= -0.01 or k.mute:
+                continue
+            a = np.empty(len(k.data) * 3, np.float32)
+            b = a.copy()
+            k.data.foreach_get("co", a)
+            (k.relative_key or sk.key_blocks[0]).data.foreach_get("co", b)
+            d = (a - b).reshape(-1, 3).mean(0) @ np.array(o.matrix_world)[:3, :3].T
+            h = m.group(1) in ("x", "h", "horizontal")
+            v = d[0] * izq if h else d[2]
+            if abs(v) < 0.5 * np.linalg.norm(d) or abs(v) < 1e-6:
+                continue
+            g = 1 if v > 0 else -1
+            for n, z in (("LookLeft", g), ("LookRight", -g)) if h else (("LookUp", g), ("LookDown", -g)):
+                R.setdefault(o.name, {})[n] = (k.name, z)
+    if len({n for x in R.values() for n in x}) < 4:
+        return {}
+    ya = {nk(k.name) for o, _ in L if o.type == "MESH" and o.data.shape_keys for k in o.data.shape_keys.key_blocks}
+    return {} if ya & set(HACIA) or mirada({x: x for x in ya}) else R
+
+
 def claves(L):
     R = []
     for o, _ in L:
@@ -920,7 +962,7 @@ def claves(L):
             for k in o.data.shape_keys.key_blocks[1:]:
                 if k.name not in R and not k.name.startswith("_") and not k.mute:
                     R.append(k.name)
-    return R
+    return R + sorted({n for x in ejes_mirada(L).values() for n in x})
 
 
 LADO_OJO = [("l", "left", "izq", "izquierdo"), ("r", "right", "der", "derecho")]
@@ -1142,6 +1184,95 @@ def mapa_val(n, fijo):
     return tuple(round(float(q), 5) for q in (v[2][0], v[2][1], v[0][0], v[0][1]))
 
 
+def cuenta(t, var):
+    """calcula la formula de un driver sin ejecutar codigo: solo numeros, variables y funciones conocidas"""
+    F = dict(
+        floor=math.floor, ceil=math.ceil, round=round, min=min, max=max, abs=abs, int=int, float=float, sin=math.sin, cos=math.cos
+    )
+    F.update(sqrt=math.sqrt, trunc=math.trunc, fmod=math.fmod, clamp=lambda x, a=0.0, b=1.0: min(b, max(a, x)))
+    B = {
+        ast.Add: lambda a, b: a + b,
+        ast.Sub: lambda a, b: a - b,
+        ast.Mult: lambda a, b: a * b,
+        ast.Div: lambda a, b: a / b,
+        ast.FloorDiv: lambda a, b: a // b,
+        ast.Mod: lambda a, b: a % b,
+    }
+    O_ = {
+        ast.Lt: lambda a, b: a < b,
+        ast.LtE: lambda a, b: a <= b,
+        ast.Gt: lambda a, b: a > b,
+        ast.GtE: lambda a, b: a >= b,
+        ast.Eq: lambda a, b: a == b,
+        ast.NotEq: lambda a, b: a != b,
+    }
+
+    def f(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.Name):
+            return var[n.id] if n.id in var else {"pi": math.pi}[n.id]
+        if isinstance(n, ast.UnaryOp):
+            v = f(n.operand)
+            return -v if isinstance(n.op, ast.USub) else (not v) if isinstance(n.op, ast.Not) else v
+        if isinstance(n, ast.BinOp):
+            return B[type(n.op)](f(n.left), f(n.right))
+        if isinstance(n, ast.IfExp):
+            return f(n.body) if f(n.test) else f(n.orelse)
+        if isinstance(n, ast.Compare) and len(n.ops) == 1:
+            return O_[type(n.ops[0])](f(n.left), f(n.comparators[0]))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
+            return F[n.func.id](*[f(x) for x in n.args])
+        raise ValueError(ast.dump(n)[:40])
+
+    return float(f(ast.parse(t.strip(), mode="eval").body))
+
+
+def controles_uv(o):
+    """modificadores UV Warp que cambian de dibujo con un control: [(modificador, nombre del control, reposo, [(u, v)...])]"""
+    R = []
+    ad = o.animation_data
+    for m in o.modifiers if ad and o.type == "MESH" else []:
+        if m.type != "UV_WARP" or m.object_from or m.object_to or m.vertex_group:
+            continue
+        D = {d.array_index: d.driver for d in ad.drivers if d.data_path == 'modifiers["%s"].offset' % m.name}
+        if not D:
+            continue
+        try:
+            nom, eje = None, {}
+            for i, d in D.items():
+                vs = [v for v in d.variables if v.type in ("TRANSFORMS", "SINGLE_PROP") and len(v.targets) == 1]
+                if len(vs) != 1 or len(d.variables) != 1 or d.type != "SCRIPTED":
+                    raise ValueError("driver")
+                v = vs[0]
+                t = v.targets[0]
+                lo, hi, ini = -1.0, 1.0, 0.0
+                q = re.search(r'\["([^"]+)"\]$', t.data_path or "") if v.type == "SINGLE_PROP" else None
+                n = t.bone_target if v.type == "TRANSFORMS" else q.group(1) if q else ""
+                n = n or (t.id.name if t.id else m.name)
+                if v.type == "SINGLE_PROP":
+                    lo, hi = -30.0, 70.0
+                elif not t.transform_type.startswith("LOC_"):
+                    raise ValueError("driver")
+                else:
+                    c = (t.transform_type[-1]).lower()
+                    due = t.id.pose.bones.get(t.bone_target) if t.id and t.id.type == "ARMATURE" and t.bone_target else t.id
+                    for k in due.constraints if due else []:
+                        if k.type == "LIMIT_LOCATION" and getattr(k, "use_min_" + c) and getattr(k, "use_max_" + c):
+                            lo, hi = getattr(k, "min_" + c), getattr(k, "max_" + c)
+                nom = nom or n
+                V = [round(cuenta(d.expression, {v.name: float(x)}), 5) for x in np.linspace(lo, hi, 801)]
+                eje[i] = (list(dict.fromkeys(V)), round(cuenta(d.expression, {v.name: ini}), 5))
+            U = eje.get(0, ([float(m.offset[0])], float(m.offset[0])))
+            V = eje.get(1, ([float(m.offset[1])], float(m.offset[1])))
+            G = [(a, b) for b in sorted(V[0], reverse=True) for a in U[0]]
+            if 2 <= len(G) <= 64:
+                R.append((m, nom, (U[1], V[1]), G))
+        except Exception as e:  # una formula que no se entiende no se adivina
+            print("CONTROL UV", o.name, m.name, e)
+    return R
+
+
 def caritas(L):
     """hojas de dibujos movidas con un controlador: {nombre: {material: (escala x, y, mover x, y)}}"""
     R = {}
@@ -1170,6 +1301,16 @@ def caritas(L):
             nom = (q2.group(1) if q2 else nom) or m.name
             for i, u in enumerate(U):
                 R.setdefault("%s %d" % (nom, i + 1), {})[m.name] = u
+    for o, _ in L:
+        for w, nom, (u0, v0), G in controles_uv(o):
+            for m in {x.material for x in o.material_slots if x.material}:
+                if any(m.name == x.material.name and q != o for q, _k in L for x in q.material_slots if x.material):
+                    print("CONTROL UV", o.name, "comparte el material", m.name)
+                    continue  # moveria tambien a la otra malla
+                if mirar_material(m, False)["mapa"]:
+                    continue
+                for i, (u, v) in enumerate(G):
+                    R.setdefault("%s %d" % (nom, i + 1), {})[m.name] = (1.0, 1.0, round(u - u0, 5), round(v - v0, 5))
     return R
 
 
@@ -1354,6 +1495,9 @@ ALTO = [1.0]
 def malla_datos(o, modo, pesos_de, respetar):
     """evalua un objeto en reposo -> triangulos y claves, todo en coordenadas del mundo"""
     sc = bpy.context
+    for w, _n, r0, _g in controles_uv(o):  # el dibujo de reposo queda fijo: los demas van como expresiones
+        o.driver_remove('modifiers["%s"].offset' % w.name)
+        w.offset = r0
     me0 = o.data
     K = []
     sk = me0.shape_keys if o.type == "MESH" else None
@@ -2100,6 +2244,8 @@ def construir(arm, S, salida):
                 q = H[l + "Toes"]
                 P[q] = np.array([m[0], P[q][1], P[q][2]])
     # --- leer mallas
+    EJ = ejes_mirada(L)
+    cara = caritas(L)  # antes de leer las mallas, que fijan los controles
     MD = []
     pesos_de = {n: idx[n] for n in orden}
     for n in cand:  # peso en un hueso que no viaja -> su pariente mas cercano
@@ -2113,6 +2259,8 @@ def construir(arm, S, salida):
             continue
         d = malla_datos(o, k if k else "NADA", pesos_de, S["respetar"])
         if d:
+            K_ = dict(d["K"])
+            d["K"] += [(n, K_[q] * g) for n, (q, g) in EJ.get(o.name, {}).items() if q in K_]
             MD.append(d)
             if pecho and d["W"]:
                 a_, b_ = idx[pecho[0]], idx["Extra_Chest"]
@@ -2311,7 +2459,6 @@ def construir(arm, S, salida):
         return tex[k]
 
     uvde = {}
-    cara = caritas(L)
     base = {}
     dg = bpy.context.evaluated_depsgraph_get()
 
@@ -2482,6 +2629,14 @@ def construir(arm, S, salida):
         if n in cara and not mv:
             continue  # es la cara de reposo
         E.append(dict(name=n, presetName=p, binds=bi, materialValues=mv, isBinary=bool(mv)))
+    V = {e["presetName"]: e for e in E if e["presetName"] in ("a", "i", "u", "e", "o")}
+    con = [p for p, e in V.items() if e["binds"] or e["materialValues"]]
+    if len(con) == 1 and V[con[0]]["binds"] and not V[con[0]]["materialValues"]:
+        # una sola boca abierta: las demas vocales la usan tambien, abriendo menos. Si no, al hablar casi no se mueve
+        for p, x in (("a", 1), ("i", 0.35), ("u", 0.35), ("e", 0.6), ("o", 1)):
+            if p in V and p != con[0] and (S["expr"].get(p) or "") != "-":
+                V[p]["binds"] = [dict(b, weight=round(b["weight"] * x)) for b in V[con[0]]["binds"]]
+        avisar(traduce("El modelo trae una sola boca abierta (%s): las demás vocales usan esa, abriendo menos") % con[0].upper())
     # fisicas y bolitas de choque
     cho = []
     C = {}
@@ -2708,11 +2863,9 @@ def construir(arm, S, salida):
     if foto < 0:
         meta.pop("texture")
     ojos = "leftEye" in H and "rightEye" in H
-    cur = dict(curve=[0, 0, 0, 1, 1, 1, 1, 0], xRange=30 if por_claves else 90, yRange=10 if ojos else 1)
+    cur = dict(curve=[0, 0, 0, 1, 1, 1, 1, 0], xRange=90 if ojos else 30, yRange=10 if ojos else 1)
     if uno:
-        extensiones_vrm1(
-            j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:], vf.get("m1", {}), 30 if por_claves else 90
-        )
+        extensiones_vrm1(j, H, ni, par, orden, E, BG, cho, props, mi, meta, ojos, esc_n[1:], vf.get("m1", {}), 90 if ojos else 30)
     else:
         j["extensions"] = {
             "VRM": dict(
@@ -3999,7 +4152,26 @@ def buscar_ojos(Z):
             q = np.flatnonzero(Z["ojo"] & ((P[:, 0] - x0) * s > 0))
             R[l] = q
         if min(map(len, R.values())) > 3:
-            return R
+            caja = lambda j: (P[j].min(0) + P[j].max(0)) / 2 - [x0, 0, 0]
+            if np.linalg.norm(caja(R["left"]) * [-1, 1, 1] - caja(R["right"])) < 0.012 * H:
+                return R
+            # algo de un solo lado (una curita, un parche) corre el centro: quedan solo las piezas con gemela
+            G = {
+                l: [(caja(j), np.ptp(P[j], axis=0), j) for c in np.unique(Z["isla"][q]) for j in [q[Z["isla"][q] == c]]]
+                for l, q in R.items()
+            }
+            T = {"left": [], "right": []}
+            for a in G["left"]:
+                for b in G["right"]:
+                    if np.linalg.norm(a[0] * [-1, 1, 1] - b[0]) < 0.012 * H and np.abs(a[1] - b[1]).max() < 0.012 * H:
+                        T["left"].append(a[2])
+                        T["right"].append(b[2])
+            if T["left"]:  # la gemela mas grande y lo que tenga encima
+                k = max(range(len(T["left"])), key=lambda i: np.prod(np.sort(np.ptp(P[T["left"][i]], axis=0))[1:]))
+                lo, hi = P[T["left"][k]].min(0) - 0.01 * H, P[T["left"][k]].max(0) + 0.01 * H
+                si = [i for i, j in enumerate(T["left"]) if (P[j].mean(0) > lo).all() and (P[j].mean(0) < hi).all()]
+                T = {l: [v[i] for i in si] for l, v in T.items()}
+                return {l: np.unique(np.concatenate(v)) for l, v in T.items()}
     C = []
     for c in np.unique(Z["isla"]):
         j = np.flatnonzero(Z["isla"] == c)
@@ -4063,7 +4235,7 @@ def anillo_falda(q, H, suelta=False):
     return dict(lineas=LI, ce=ce, z=(hi[2], lo[2]))
 
 
-def buscar_colgantes(Z, seg, cad):
+def buscar_colgantes(Z, seg, cad, homb=1e9):
     """tiras largas que cuelgan (coletas, corbatas, listones) y faldas. seg: huesos del cuerpo; cad: altura de la cadera"""
     P, H, x0 = Z["pu"], Z["H"], centro_x(Z)
     R = []
@@ -4152,7 +4324,7 @@ def buscar_colgantes(Z, seg, cad):
             not pel
             and 0.3 * h < lo[2] - z0 < 0.98 * h
             and lo[2] < cad - 0.035 * H
-            and -0.05 * H < hi[2] - cad < 0.16 * H
+            and -0.05 * H < hi[2] - cad < min(0.16 * H, 0.72 * (homb - cad))  # si llega al hombro es una chaqueta
             and d[0] > 0.15 * H
             and d[1] > 0.07 * H
             and d[2] > 0.045 * H
@@ -4177,7 +4349,7 @@ def buscar_colgantes(Z, seg, cad):
                 or int(j[0]) in usa
                 or d[2] < 0.07 * H
                 or not 0.3 * h < lo[2] - Z["z0"] < 0.9 * h
-                or not -0.05 * H < hi[2] - cad < 0.16 * H
+                or not -0.05 * H < hi[2] - cad < min(0.16 * H, 0.72 * (homb - cad))
                 or abs((lo[0] + hi[0]) / 2 - x0) > 0.03 * H
                 or d[0] < 0.1 * H
                 or d[1] > 0.14 * H
@@ -4491,7 +4663,14 @@ def pesar(L, a):
         for k in x:
             vec.setdefault(int(k), set()).update(int(y) for y in x)
     colg = (
-        buscar_colgantes(Z, [x for i, x in enumerate(seg) if i not in ojo], seg[hu.index("hips")][0][2]) if "hips" in hu else []
+        buscar_colgantes(
+            Z,
+            [x for i, x in enumerate(seg) if i not in ojo],
+            seg[hu.index("hips")][0][2],
+            seg[hu.index("UpperArm")][0][2] if "UpperArm" in hu else 1e9,
+        )
+        if "hips" in hu
+        else []
     )
     suel = Z["capa"] | Z["cola"]
     for t_ in colg:
@@ -5099,11 +5278,17 @@ def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
     enc = {}
     doble = {}
     for v in q.tolist():
-        d = Vector(-nv[v])  # tela con forro: las dos caras van iguales
-        c, _n, i, _d = arbol.ray_cast(Vector(pu[v]) + d * 0.0003 * H, d, 0.008 * H)
-        if c is not None and not (set(tri[i].tolist()) & vec.get(v, {v})) and not no[tri[i]].any() and N_[i] @ nv[v] < -0.3:
-            g = 1 / (np.linalg.norm(pu[tri[i]] - np.array(c), axis=1) + 1e-4 * H)
-            doble[v] = (tri[i], g / g.sum())
+        d = Vector(-nv[v])  # tela con forro: las dos caras van iguales, aunque entre medio se cuele la camisa
+        o = Vector(pu[v]) + d * 0.0003 * H
+        for _ in range(4):
+            c, _n, i, _d = arbol.ray_cast(o, d, 0.01 * H)
+            if c is None or (c - Vector(pu[v])).length > 0.01 * H or set(tri[i].tolist()) & vec.get(v, {v}):
+                break
+            if not no[tri[i]].any() and N_[i] @ nv[v] < -0.15 and isla[tri[i][0]] == isla[v]:
+                g = 1 / (np.linalg.norm(pu[tri[i]] - np.array(c), axis=1) + 1e-4 * H)
+                doble[v] = (tri[i], g / g.sum())
+                break
+            o = c + d * 0.0004 * H
         d = Vector(nv[v])
         o = Vector(pu[v]) + d * 0.0003 * H
         mio = vec.get(v, {v})
@@ -5117,6 +5302,22 @@ def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
                 enc[v] = (t, g / g.sum())
                 break
             o = c + d * 0.0004 * H
+    kd = KDTree(max(len(q), 1))  # forro calcado de la tela: punto con punto, sin mezclar lo de los lados
+    for v in q.tolist():
+        kd.insert(pu[v], v)
+    kd.balance()
+    par = {}
+    for v in q.tolist():
+        for co, k, _d in kd.find_range(pu[v], 0.009 * H):  # del mas cercano al mas lejano
+            if k in vec.get(v, {v}) or k == v or isla[k] != isla[v] or nv[k] @ nv[v] > -0.3:
+                continue
+            r = pu[k] - pu[v]
+            if r @ nv[v] < 0 and r @ nv[k] > 0:  # cada una a la espalda de la otra: es grosor, no dos cosas enfrentadas
+                par[v] = k
+                break
+    for v, k in par.items():
+        if par.get(k) == v:
+            doble[v] = (np.array([k]), np.ones(1))
     for _ in range(6 if doble else 0):
         x = {v: 0.5 * wu[v] + 0.5 * (wu[t] * g[:, None]).sum(0) for v, (t, g) in doble.items()}
         for v, y in x.items():
@@ -5138,6 +5339,9 @@ def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
             for v, y in zip(bor, x):
                 wu[v] = y
         print("VESTIR piel con su ropa", len(enc))
+        for v, k in par.items():  # el cambio gradual pudo separar otra vez la tela de su forro
+            if v < k and par.get(k) == v:
+                wu[v] = wu[k] = (wu[v] + wu[k]) / 2
     from mathutils.bvhtree import BVHTree
 
     gr = tri[~no[tri].any(1)]  # botones, hebillas y medallas: rigidos, pero con el mismo movimiento que la tela de abajo
@@ -5164,6 +5368,32 @@ def vestir(Z, wu, tri, arbol, vec, suel, hu, tor):
                     continue  # una pulsera es del brazo aunque el chaleco le quede mas cerca
                 wu[j] = y / y.sum()
                 n += 1
+        # cadenas: eslabones iguales que se tocan. Si cada uno sigue a su pedazo de tela, se sueltan
+        es = [j for j in IS if chica[j[0]] and 6 <= len(j) and not Z["pelo"][j].any() and not suel[j].any()]
+        es = [j for j in es if wu[np.ix_(j, cab)].sum(1).mean() < 0.5 and wu[np.ix_(j, cen)].sum(1).mean() > 0.6]
+        ta = [np.linalg.norm(np.ptp(pu[j], axis=0)) for j in es]
+        ce = np.array([pu[j].mean(0) for j in es]).reshape(-1, 3)
+        ve = [[] for _ in es]
+        for x in range(len(es)):
+            for y in np.flatnonzero(np.linalg.norm(ce - ce[x], axis=1) < 1.1 * ta[x]).tolist():
+                if y > x and len(es[x]) == len(es[y]) and max(ta[x], ta[y]) < 1.4 * min(ta[x], ta[y]):
+                    if np.linalg.norm(pu[es[x]][:, None] - pu[es[y]][None], axis=2).min() < 0.3 * ta[x]:
+                        ve[x].append(y)
+                        ve[y].append(x)
+        ya = set()
+        for x in range(len(es)):
+            gr_ = [x]
+            for y in gr_:
+                gr_ += [k for k in ve[y] if k not in gr_]
+            if x in ya or len(gr_) < 4:
+                continue
+            ya |= set(gr_)
+            w_ = {k: wu[es[k]].mean(0) for k in gr_}
+            for _ in range(4 * len(gr_)):
+                w_ = {k: 0.5 * w_[k] + 0.5 * np.mean([w_[y] for y in ve[k]], axis=0) for k in gr_}
+            for k in gr_:
+                wu[es[k]] = w_[k] / max(w_[k].sum(), 1e-9)
+            print("VESTIR cadena de", len(gr_), "eslabones")
         print("VESTIR adornos con su tela", n)
     if Z["capa"].any():
 
@@ -5201,7 +5431,8 @@ def poner_colgantes(L, a):
     H = Z["H"]
     hu = {AL.get(pelar(b.name)[1]): b for b in a.data.bones if not pelar(b.name)[0]}
     seg = [(np.array(b.head_local), np.array(b.tail_local)) for b in a.data.bones if AL.get(pelar(b.name)[1]) != "Eye"]
-    T = buscar_colgantes(Z, seg, hu["hips"].head_local.z)
+    homb = [b.head_local.z for b in a.data.bones if AL.get(pelar(b.name)[1]) == "UpperArm"]
+    T = buscar_colgantes(Z, seg, hu["hips"].head_local.z, max(homb, default=1e9))
     C = []
     n = 0
     if sum(t["tipo"] == "Pelo" for t in T) > 4:  # melena de muchos mechones: comparten cadenas, asi no se separan
@@ -5261,11 +5492,14 @@ def poner_colgantes(L, a):
     return [c[0] for c in C]
 
 
+sin_tilde = lambda t: "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
+
+
 def es_ojo(o):
     return bool(
         re.search(
-            r"(^|[^a-z])(r|l|left|right)?_?(eye|ojo|iris|pupil)s?(?!.?(brow|lash|lid))",
-            re.sub(r"(?<=[a-z])(?=[A-Z])", "_", o.name).lower(),
+            r"(^|[^a-z])(r|l|left|right)?_?(eye|ojo|iris|pupil)s?(?!.?(brow|lash|lid|expres))",
+            re.sub(r"(?<=[a-z])(?=[A-Z])", "_", sin_tilde(o.name)).lower(),
         )
     )
 
@@ -5848,6 +6082,67 @@ def casillas_de_cara(I, op, U, X, nc, nf, c0, f0):
     return R
 
 
+def de_malla(L, Z, o):
+    """puntos (ya soldados) de una malla dentro de Z"""
+    k = 0
+    for x in L:
+        if x == o:
+            return Z["u"][k : k + len(x.data.vertices)]
+        k += len(x.data.vertices)
+    return Z["u"][:0]
+
+
+def medir_dibujo(b, g):
+    """forma de un dibujo de boca u ojo.   b: donde hay pintura, g: colores.   Solo la mancha principal: la sombrita no cuenta"""
+    st = max(2, round(max(b.shape) / 110))  # hojas enormes: con una de cada tantas basta
+    z = max(_manchas(b[::st, ::st]), key=len, default=np.zeros((0, 2), int))
+    if len(z) < 6:
+        return None
+    z = z * st
+    hh, ss, vv = _hsv(g[z[:, 0], z[:, 1], :3])
+    x = z[:, 1]
+    cen = z[np.abs(x - x.mean()) < 0.12 * np.ptp(x) + 1][:, 0].mean()
+    ext = z[np.abs(x - x.mean()) > 0.36 * np.ptp(x)][:, 0].mean()
+    return dict(
+        al=np.ptp(z[:, 0]) / b.shape[0],
+        an=np.ptp(z[:, 1]) / b.shape[1],
+        area=len(z) * st * st / b.size,
+        curva=(cen - ext) / b.shape[0],
+        blanco=float(((ss < 0.15) & (vv > 0.8)).mean()),
+        oscuro=float((vv < 0.3).mean()),
+    )
+
+
+def elegir_bocas(D, n, E, info):
+    """que dibujo es cada vocal, por su forma"""
+    lleno = lambda d: d["area"] / max(d["al"] * d["an"], 1e-6) > 0.5  # una linea con colmillo es alta, pero no esta abierta
+    ab = [i for i, d in enumerate(D) if d and d["al"] > 0.1 and d["al"] > 0.22 * d["an"] and lleno(d)]
+    op_ = [i for i in ab if D[i]["blanco"] < 0.35] or ab
+    ce = [i for i, d in enumerate(D) if d and i not in ab]
+    if op_:
+        A = max(op_, key=lambda i: D[i]["area"])
+        resto = [i for i in op_ if i != A] or [A]
+        Uu = min(resto, key=lambda i: D[i]["area"])
+        r1 = [i for i in resto if i != Uu] or resto
+        O_ = max(r1, key=lambda i: D[i]["al"] / max(D[i]["an"], 0.01))
+        r2 = [i for i in r1 if i != O_] or r1
+        Ee = max(r2, key=lambda i: D[i]["an"] / max(D[i]["al"], 0.01))
+        di = [i for i in ab if D[i]["blanco"] >= 0.35]
+        Ii = max(di, key=lambda i: D[i]["an"]) if di else Ee
+        an_ = sorted((i for i in r2 if D[i]["an"] > 1.2 * D[i]["al"]), key=lambda i: D[i]["al"] / D[i]["an"])
+        if len(an_) > 3:  # hay de donde escoger: la I es la mas estirada y la E una intermedia
+            Ii, Ee = an_[0], an_[len(an_) // 2]
+        for k_, i in (("a", A), ("i", Ii), ("u", Uu), ("e", Ee), ("o", O_)):
+            E[k_] = [n(i)]
+        info.append(traduce("boca con sus propios dibujos"))
+    ri = [i for i in ce if D[i]["curva"] > 0.012]
+    tr = [i for i in ce if D[i]["curva"] < -0.012]
+    if ri:
+        E.setdefault("joy", []).append(n(max(ri, key=lambda i: D[i]["curva"])))
+    if tr:
+        E.setdefault("sorrow", []).append(n(min(tr, key=lambda i: D[i]["curva"])))
+
+
 def hojas_de_cara(L, Z, P, ca, x0, hc, H, a, quiero=("ojos", "boca"), ver=False):
     """ojos y bocas que vienen dibujados en una hoja con transparencia: arma los controladores y elige que dibujo es cada gesto"""
     C = []
@@ -5983,30 +6278,7 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a, quiero=("ojos", "boca"), ver=False)
                         s_ = slice(int(h_ * f / nf), int(h_ * (f + 1) / nf)), slice(int(w_ * c / nc), int(w_ * (c + 1) / nc))
                         b = op[s_]
                         g = I[s_]
-                        # solo la mancha principal (la sombrita bajo la boca no cuenta)
-                        st = max(2, round(max(b.shape) / 110))  # hojas enormes: con una de cada tantas basta
-                        M_ = [z for z in _manchas(b[::st, ::st])]
-                        z = max(M_, key=len, default=np.zeros((0, 2), int))
-                        if len(z) < 6:
-                            D.append(None)
-                            continue
-                        z = z * st
-                        al, an = np.ptp(z[:, 0]) / b.shape[0], np.ptp(z[:, 1]) / b.shape[1]
-                        px = g[z[:, 0], z[:, 1], :3]
-                        hh, ss, vv = _hsv(px)
-                        x = z[:, 1]
-                        cen = z[np.abs(x - x.mean()) < 0.12 * np.ptp(x) + 1][:, 0].mean()
-                        ext = z[np.abs(x - x.mean()) > 0.36 * np.ptp(x)][:, 0].mean()
-                        D.append(
-                            dict(
-                                al=al,
-                                an=an,
-                                area=len(z) * st * st / b.size,
-                                curva=(cen - ext) / b.shape[0],
-                                blanco=float(((ss < 0.15) & (vv > 0.8)).mean()),
-                                oscuro=float((vv < 0.3).mean()),
-                            )
-                        )
+                        D.append(medir_dibujo(b, g))
                 if sum(x is not None for x in D) < 3 or not (0 <= c0 < nc and 0 <= f0 < nf):
                     continue
                 ys = np.mean([P[u[v]] for p in ps for v in p.vertices], axis=0)
@@ -6090,30 +6362,48 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a, quiero=("ojos", "boca"), ver=False)
         info.append(traduce("ojos con sus propios dibujos") if q == "ojos" else traduce("boca con sus propios dibujos"))
     if bo and "boca" in quiero and "a" not in E and len([d for d in bo["D"] if d]) > 2:
         armar(bo, traduce("Boca %d")[:-3])
-        D = bo["D"]
-        n = lambda i: traduce("Boca %d") % (i + 1)
-        ab = [i for i, d in enumerate(D) if d and d["al"] > 0.1 and d["al"] > 0.22 * d["an"]]
-        op_ = [i for i in ab if D[i]["blanco"] < 0.35] or ab
-        ce = [i for i, d in enumerate(D) if d and i not in ab]
-        if op_:
-            A = max(op_, key=lambda i: D[i]["area"])
-            resto = [i for i in op_ if i != A] or [A]
-            Uu = min(resto, key=lambda i: D[i]["area"])
-            r1 = [i for i in resto if i != Uu] or resto
-            O_ = max(r1, key=lambda i: D[i]["al"] / max(D[i]["an"], 0.01))
-            r2 = [i for i in r1 if i != O_] or r1
-            Ee = max(r2, key=lambda i: D[i]["an"] / max(D[i]["al"], 0.01))
-            di = [i for i in ab if D[i]["blanco"] >= 0.35]
-            Ii = max(di, key=lambda i: D[i]["an"]) if di else Ee
-            for k_, i in (("a", A), ("i", Ii), ("u", Uu), ("e", Ee), ("o", O_)):
-                E[k_] = [n(i)]
-            info.append(traduce("boca con sus propios dibujos"))
-        ri = [i for i in ce if D[i]["curva"] > 0.012]
-        tr = [i for i in ce if D[i]["curva"] < -0.012]
-        if ri:
-            E.setdefault("joy", []).append(n(max(ri, key=lambda i: D[i]["curva"])))
-        if tr:
-            E.setdefault("sorrow", []).append(n(min(tr, key=lambda i: D[i]["curva"])))
+        elegir_bocas(bo["D"], lambda i: traduce("Boca %d") % (i + 1), E, info)
+    if "boca" in quiero and "a" not in E:  # dibujos que el modelo cambia con un control propio
+        for o in L:
+            for w, nom, (u0, v0), G in controles_uv(o):
+                if "%s 1" % nom not in caritas([(o, "")]) or not o.data.uv_layers:
+                    continue
+                q = P[de_malla(L, Z, o)]
+                if abs(q[:, 0].mean() - x0) > 0.012 * H or not ca[de_malla(L, Z, o)].all():
+                    continue
+                im = mirar_material(o.material_slots[0].material, False)["img"]
+                if not im or not im.size[0] or im.channels < 4:
+                    continue
+                I = np.empty(im.size[0] * im.size[1] * 4, np.float32)
+                im.pixels.foreach_get(I)
+                I = I.reshape(im.size[1], im.size[0], 4)
+                uv = np.array([x.uv[:] for x in next((x for x in o.data.uv_layers if x.active_render), o.data.uv_layers[0]).data])
+                lo, hi = uv.min(0), uv.max(0)
+                T_ = []
+                for u, v in G:
+                    a_, b_ = (lo + (u, v)) * im.size, (hi + (u, v)) * im.size
+                    g = I[max(0, int(a_[1])) : max(0, int(b_[1])), max(0, int(a_[0])) : max(0, int(b_[0]))][::-1]
+                    T_.append(g if min(g.shape[:2]) > 4 else None)
+                T2 = [g for g in T_ if g is not None]
+                if len(T2) < 3:
+                    continue
+                op = [g[..., 3] > 0.5 for g in T2]
+                if np.mean([x.mean() for x in op]) > 0.7:  # el dibujo trae la piel pintada detras: esa no cuenta
+                    k8 = lambda n: max(1, n // 8)
+                    bo_ = [
+                        np.concatenate(
+                            [g[k8(len(g)) : 2 * k8(len(g))].reshape(-1, 4), g[-2 * k8(len(g)) : -k8(len(g))].reshape(-1, 4)]
+                        )
+                        for g in T2
+                    ]
+                    bo_ = np.concatenate(bo_)
+                    piel = np.median(bo_[bo_[:, 3] > 0.5][:, :3], axis=0)
+                    ver_ = lambda g: (g[..., 3] > 0.5) & (np.abs(g[..., :3] - piel).max(-1) > 0.17)
+                else:
+                    ver_ = lambda g: g[..., 3] > 0.5
+                D = [None if g is None else medir_dibujo(ver_(g), g) for g in T_]
+                if len([d for d in D if d]) > 2:
+                    elegir_bocas(D, lambda i: "%s %d" % (nom, i + 1), E, info)
     return E, info
 
 
@@ -8709,7 +8999,7 @@ class VU_OT_extras(bpy.types.Operator):
         s = c.scene.vrm_uni
         T = []
         try:
-            est = {q: v[0] for q, v in json.loads(s.trae).items()}
+            est = {q: v[0] for q, v in json.loads(s.trae).items() if q in TRAE and v}
         except ValueError:
             est = {}
         for p, q, inv in (("extra_parp", "parp", "parp_nuevo"), ("extra_boca", "boca", "boca_nueva")):
@@ -8717,6 +9007,8 @@ class VU_OT_extras(bpy.types.Operator):
                 setattr(s, p, getattr(s, inv))
             elif est.get(q) in ("mueve", "hoja"):  # usa lo suyo, sin inventar
                 setattr(s, inv, False)
+            elif est.get(q) == "si":  # ya lo trae y su casilla no se ve: no se vuelve a crear
+                setattr(s, p, False)
         for si, op in ((s.extra_parp or s.extra_boca, bpy.ops.vrm_uni.cara), (s.extra_pelo, bpy.ops.vrm_uni.pelo)):
             if not si:
                 continue

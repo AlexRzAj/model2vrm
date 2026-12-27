@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.13.2
+
+- Fixed: **Add what is checked** failed on models that already bring their own blink and mouth but no hair physics.
+- Models with a single open-mouth shape key: the other vowels use it too, opening less. Before, the mouth only moved with that one vowel.
+- **Create skeleton**: a lined jacket keeps its lining inside at the armpit, and the links of a chain move together.
+
+## 2.13.1
+
+- **Create skeleton**: a jacket that reaches the shoulders is no longer taken for a skirt, so the torso bends with the spine.
+- **Create skeleton**: eye bones go to the pupils when the face has other pieces named like an eye (expression sheets, blinks).
+- Gaze made with shape keys and no eye bones was almost invisible: it now reaches its limit at 30 degrees instead of 90.
+
+## 2.13.0
+
+- **Animation rigs**: a mouth that changes its drawing with a controller (UV Warp driven by a bone) now travels to the VRM. Check **Mouth** and the vowels are picked from the model's own drawings.
+- Gaze made with one shape key per axis (`Look_X`, `Mirada_Y`...) is exported as look left, right, up and down.
+- Drawn mouths with skin painted behind them are measured correctly, and a closed mouth with a fang is no longer taken for an open one.
+
 ## 2.12.1
 
 - Fixed: flat eyes turned in place instead of looking around. If the model has its own shape keys to move each eye (`L left`, `R left`, `L up`...), those are used for the gaze.
