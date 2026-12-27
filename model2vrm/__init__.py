@@ -10,14 +10,14 @@
 bl_info = {
     "name": "Model2VRM",
     "author": "ReeseTart",
-    "version": (2, 12, 1),
+    "version": (2, 13, 0),
     "blender": (4, 2, 0),
     "location": "3D View > N > VRM",
     "category": "Import-Export",
     "description": "Turn any humanoid model into a VRM avatar: skeleton, weights, blink, mouth and physics",
     "doc_url": "https://github.com/AlexRzAj/model2vrm",
 }
-import bpy, sys, os, re, json, struct, math, zlib, copy, subprocess, tempfile, shutil, time
+import bpy, sys, os, re, ast, json, struct, math, zlib, copy, subprocess, tempfile, shutil, time
 import numpy as np
 from bpy.props import (
     StringProperty,
@@ -29,7 +29,7 @@ from bpy.props import (
     FloatVectorProperty,
 )
 
-MARCA = "model2vrm 2.12"
+MARCA = "model2vrm 2.13"
 
 # =============================== IDIOMAS ===============================
 IDIOMA = ["en"]
@@ -913,6 +913,47 @@ RESERVA = {
 nk = lambda s: re.sub(r"[\s_.\-]", "", re.sub(r"^VRM\.", "", s)).lower()
 
 
+def ejes_mirada(L):
+    """una sola llave por eje ("Mirada_X" de -1 a 1) -> {malla: {LookLeft...: (llave, signo)}}, el signo sale de hacia donde mueve"""
+    R = {}
+    izq = 0
+    for o, _ in L:
+        a = next((m.object for m in o.modifiers if m.type == "ARMATURE" and m.object), None) if o.type == "MESH" else None
+        if a:  # hacia que lado queda la izquierda del modelo
+            for b in a.data.bones:
+                q = a.data.bones.get(re.sub("left", "Right", b.name, flags=re.I)) or a.data.bones.get(
+                    re.sub(r"([._])L$", r"\1R", b.name)
+                )
+                if q and q != b:
+                    izq += float(np.sign(round((a.matrix_world @ b.head_local).x - (a.matrix_world @ q.head_local).x, 4)))
+            break
+    izq = -1 if izq < 0 else 1
+    for o, _ in L:
+        sk = o.data.shape_keys if o.type == "MESH" else None
+        for k in sk.key_blocks[1:] if sk else []:
+            m = re.fullmatch(
+                r"(?:mirada|mirar|look|gaze|eyes?|pupils?|iris|ojos?|eyelook|lookat)(x|y|h|v|horizontal|vertical)", nk(k.name)
+            )
+            if not m or k.slider_min >= -0.01 or k.mute:
+                continue
+            a = np.empty(len(k.data) * 3, np.float32)
+            b = a.copy()
+            k.data.foreach_get("co", a)
+            (k.relative_key or sk.key_blocks[0]).data.foreach_get("co", b)
+            d = (a - b).reshape(-1, 3).mean(0) @ np.array(o.matrix_world)[:3, :3].T
+            h = m.group(1) in ("x", "h", "horizontal")
+            v = d[0] * izq if h else d[2]
+            if abs(v) < 0.5 * np.linalg.norm(d) or abs(v) < 1e-6:
+                continue
+            g = 1 if v > 0 else -1
+            for n, z in (("LookLeft", g), ("LookRight", -g)) if h else (("LookUp", g), ("LookDown", -g)):
+                R.setdefault(o.name, {})[n] = (k.name, z)
+    if len({n for x in R.values() for n in x}) < 4:
+        return {}
+    ya = {nk(k.name) for o, _ in L if o.type == "MESH" and o.data.shape_keys for k in o.data.shape_keys.key_blocks}
+    return {} if ya & set(HACIA) or mirada({x: x for x in ya}) else R
+
+
 def claves(L):
     R = []
     for o, _ in L:
@@ -920,7 +961,7 @@ def claves(L):
             for k in o.data.shape_keys.key_blocks[1:]:
                 if k.name not in R and not k.name.startswith("_") and not k.mute:
                     R.append(k.name)
-    return R
+    return R + sorted({n for x in ejes_mirada(L).values() for n in x})
 
 
 LADO_OJO = [("l", "left", "izq", "izquierdo"), ("r", "right", "der", "derecho")]
@@ -1142,6 +1183,95 @@ def mapa_val(n, fijo):
     return tuple(round(float(q), 5) for q in (v[2][0], v[2][1], v[0][0], v[0][1]))
 
 
+def cuenta(t, var):
+    """calcula la formula de un driver sin ejecutar codigo: solo numeros, variables y funciones conocidas"""
+    F = dict(
+        floor=math.floor, ceil=math.ceil, round=round, min=min, max=max, abs=abs, int=int, float=float, sin=math.sin, cos=math.cos
+    )
+    F.update(sqrt=math.sqrt, trunc=math.trunc, fmod=math.fmod, clamp=lambda x, a=0.0, b=1.0: min(b, max(a, x)))
+    B = {
+        ast.Add: lambda a, b: a + b,
+        ast.Sub: lambda a, b: a - b,
+        ast.Mult: lambda a, b: a * b,
+        ast.Div: lambda a, b: a / b,
+        ast.FloorDiv: lambda a, b: a // b,
+        ast.Mod: lambda a, b: a % b,
+    }
+    O_ = {
+        ast.Lt: lambda a, b: a < b,
+        ast.LtE: lambda a, b: a <= b,
+        ast.Gt: lambda a, b: a > b,
+        ast.GtE: lambda a, b: a >= b,
+        ast.Eq: lambda a, b: a == b,
+        ast.NotEq: lambda a, b: a != b,
+    }
+
+    def f(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.Name):
+            return var[n.id] if n.id in var else {"pi": math.pi}[n.id]
+        if isinstance(n, ast.UnaryOp):
+            v = f(n.operand)
+            return -v if isinstance(n.op, ast.USub) else (not v) if isinstance(n.op, ast.Not) else v
+        if isinstance(n, ast.BinOp):
+            return B[type(n.op)](f(n.left), f(n.right))
+        if isinstance(n, ast.IfExp):
+            return f(n.body) if f(n.test) else f(n.orelse)
+        if isinstance(n, ast.Compare) and len(n.ops) == 1:
+            return O_[type(n.ops[0])](f(n.left), f(n.comparators[0]))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
+            return F[n.func.id](*[f(x) for x in n.args])
+        raise ValueError(ast.dump(n)[:40])
+
+    return float(f(ast.parse(t.strip(), mode="eval").body))
+
+
+def controles_uv(o):
+    """modificadores UV Warp que cambian de dibujo con un control: [(modificador, nombre del control, reposo, [(u, v)...])]"""
+    R = []
+    ad = o.animation_data
+    for m in o.modifiers if ad and o.type == "MESH" else []:
+        if m.type != "UV_WARP" or m.object_from or m.object_to or m.vertex_group:
+            continue
+        D = {d.array_index: d.driver for d in ad.drivers if d.data_path == 'modifiers["%s"].offset' % m.name}
+        if not D:
+            continue
+        try:
+            nom, eje = None, {}
+            for i, d in D.items():
+                vs = [v for v in d.variables if v.type in ("TRANSFORMS", "SINGLE_PROP") and len(v.targets) == 1]
+                if len(vs) != 1 or len(d.variables) != 1 or d.type != "SCRIPTED":
+                    raise ValueError("driver")
+                v = vs[0]
+                t = v.targets[0]
+                lo, hi, ini = -1.0, 1.0, 0.0
+                q = re.search(r'\["([^"]+)"\]$', t.data_path or "") if v.type == "SINGLE_PROP" else None
+                n = t.bone_target if v.type == "TRANSFORMS" else q.group(1) if q else ""
+                n = n or (t.id.name if t.id else m.name)
+                if v.type == "SINGLE_PROP":
+                    lo, hi = -30.0, 70.0
+                elif not t.transform_type.startswith("LOC_"):
+                    raise ValueError("driver")
+                else:
+                    c = (t.transform_type[-1]).lower()
+                    due = t.id.pose.bones.get(t.bone_target) if t.id and t.id.type == "ARMATURE" and t.bone_target else t.id
+                    for k in due.constraints if due else []:
+                        if k.type == "LIMIT_LOCATION" and getattr(k, "use_min_" + c) and getattr(k, "use_max_" + c):
+                            lo, hi = getattr(k, "min_" + c), getattr(k, "max_" + c)
+                nom = nom or n
+                V = [round(cuenta(d.expression, {v.name: float(x)}), 5) for x in np.linspace(lo, hi, 801)]
+                eje[i] = (list(dict.fromkeys(V)), round(cuenta(d.expression, {v.name: ini}), 5))
+            U = eje.get(0, ([float(m.offset[0])], float(m.offset[0])))
+            V = eje.get(1, ([float(m.offset[1])], float(m.offset[1])))
+            G = [(a, b) for b in sorted(V[0], reverse=True) for a in U[0]]
+            if 2 <= len(G) <= 64:
+                R.append((m, nom, (U[1], V[1]), G))
+        except Exception as e:  # una formula que no se entiende no se adivina
+            print("CONTROL UV", o.name, m.name, e)
+    return R
+
+
 def caritas(L):
     """hojas de dibujos movidas con un controlador: {nombre: {material: (escala x, y, mover x, y)}}"""
     R = {}
@@ -1170,6 +1300,16 @@ def caritas(L):
             nom = (q2.group(1) if q2 else nom) or m.name
             for i, u in enumerate(U):
                 R.setdefault("%s %d" % (nom, i + 1), {})[m.name] = u
+    for o, _ in L:
+        for w, nom, (u0, v0), G in controles_uv(o):
+            for m in {x.material for x in o.material_slots if x.material}:
+                if any(m.name == x.material.name and q != o for q, _k in L for x in q.material_slots if x.material):
+                    print("CONTROL UV", o.name, "comparte el material", m.name)
+                    continue  # moveria tambien a la otra malla
+                if mirar_material(m, False)["mapa"]:
+                    continue
+                for i, (u, v) in enumerate(G):
+                    R.setdefault("%s %d" % (nom, i + 1), {})[m.name] = (1.0, 1.0, round(u - u0, 5), round(v - v0, 5))
     return R
 
 
@@ -1354,6 +1494,9 @@ ALTO = [1.0]
 def malla_datos(o, modo, pesos_de, respetar):
     """evalua un objeto en reposo -> triangulos y claves, todo en coordenadas del mundo"""
     sc = bpy.context
+    for w, _n, r0, _g in controles_uv(o):  # el dibujo de reposo queda fijo: los demas van como expresiones
+        o.driver_remove('modifiers["%s"].offset' % w.name)
+        w.offset = r0
     me0 = o.data
     K = []
     sk = me0.shape_keys if o.type == "MESH" else None
@@ -2100,6 +2243,8 @@ def construir(arm, S, salida):
                 q = H[l + "Toes"]
                 P[q] = np.array([m[0], P[q][1], P[q][2]])
     # --- leer mallas
+    EJ = ejes_mirada(L)
+    cara = caritas(L)  # antes de leer las mallas, que fijan los controles
     MD = []
     pesos_de = {n: idx[n] for n in orden}
     for n in cand:  # peso en un hueso que no viaja -> su pariente mas cercano
@@ -2113,6 +2258,8 @@ def construir(arm, S, salida):
             continue
         d = malla_datos(o, k if k else "NADA", pesos_de, S["respetar"])
         if d:
+            K_ = dict(d["K"])
+            d["K"] += [(n, K_[q] * g) for n, (q, g) in EJ.get(o.name, {}).items() if q in K_]
             MD.append(d)
             if pecho and d["W"]:
                 a_, b_ = idx[pecho[0]], idx["Extra_Chest"]
@@ -2311,7 +2458,6 @@ def construir(arm, S, salida):
         return tex[k]
 
     uvde = {}
-    cara = caritas(L)
     base = {}
     dg = bpy.context.evaluated_depsgraph_get()
 
@@ -5848,6 +5994,67 @@ def casillas_de_cara(I, op, U, X, nc, nf, c0, f0):
     return R
 
 
+def de_malla(L, Z, o):
+    """puntos (ya soldados) de una malla dentro de Z"""
+    k = 0
+    for x in L:
+        if x == o:
+            return Z["u"][k : k + len(x.data.vertices)]
+        k += len(x.data.vertices)
+    return Z["u"][:0]
+
+
+def medir_dibujo(b, g):
+    """forma de un dibujo de boca u ojo.   b: donde hay pintura, g: colores.   Solo la mancha principal: la sombrita no cuenta"""
+    st = max(2, round(max(b.shape) / 110))  # hojas enormes: con una de cada tantas basta
+    z = max(_manchas(b[::st, ::st]), key=len, default=np.zeros((0, 2), int))
+    if len(z) < 6:
+        return None
+    z = z * st
+    hh, ss, vv = _hsv(g[z[:, 0], z[:, 1], :3])
+    x = z[:, 1]
+    cen = z[np.abs(x - x.mean()) < 0.12 * np.ptp(x) + 1][:, 0].mean()
+    ext = z[np.abs(x - x.mean()) > 0.36 * np.ptp(x)][:, 0].mean()
+    return dict(
+        al=np.ptp(z[:, 0]) / b.shape[0],
+        an=np.ptp(z[:, 1]) / b.shape[1],
+        area=len(z) * st * st / b.size,
+        curva=(cen - ext) / b.shape[0],
+        blanco=float(((ss < 0.15) & (vv > 0.8)).mean()),
+        oscuro=float((vv < 0.3).mean()),
+    )
+
+
+def elegir_bocas(D, n, E, info):
+    """que dibujo es cada vocal, por su forma"""
+    lleno = lambda d: d["area"] / max(d["al"] * d["an"], 1e-6) > 0.5  # una linea con colmillo es alta, pero no esta abierta
+    ab = [i for i, d in enumerate(D) if d and d["al"] > 0.1 and d["al"] > 0.22 * d["an"] and lleno(d)]
+    op_ = [i for i in ab if D[i]["blanco"] < 0.35] or ab
+    ce = [i for i, d in enumerate(D) if d and i not in ab]
+    if op_:
+        A = max(op_, key=lambda i: D[i]["area"])
+        resto = [i for i in op_ if i != A] or [A]
+        Uu = min(resto, key=lambda i: D[i]["area"])
+        r1 = [i for i in resto if i != Uu] or resto
+        O_ = max(r1, key=lambda i: D[i]["al"] / max(D[i]["an"], 0.01))
+        r2 = [i for i in r1 if i != O_] or r1
+        Ee = max(r2, key=lambda i: D[i]["an"] / max(D[i]["al"], 0.01))
+        di = [i for i in ab if D[i]["blanco"] >= 0.35]
+        Ii = max(di, key=lambda i: D[i]["an"]) if di else Ee
+        an_ = sorted((i for i in r2 if D[i]["an"] > 1.2 * D[i]["al"]), key=lambda i: D[i]["al"] / D[i]["an"])
+        if len(an_) > 3:  # hay de donde escoger: la I es la mas estirada y la E una intermedia
+            Ii, Ee = an_[0], an_[len(an_) // 2]
+        for k_, i in (("a", A), ("i", Ii), ("u", Uu), ("e", Ee), ("o", O_)):
+            E[k_] = [n(i)]
+        info.append(traduce("boca con sus propios dibujos"))
+    ri = [i for i in ce if D[i]["curva"] > 0.012]
+    tr = [i for i in ce if D[i]["curva"] < -0.012]
+    if ri:
+        E.setdefault("joy", []).append(n(max(ri, key=lambda i: D[i]["curva"])))
+    if tr:
+        E.setdefault("sorrow", []).append(n(min(tr, key=lambda i: D[i]["curva"])))
+
+
 def hojas_de_cara(L, Z, P, ca, x0, hc, H, a, quiero=("ojos", "boca"), ver=False):
     """ojos y bocas que vienen dibujados en una hoja con transparencia: arma los controladores y elige que dibujo es cada gesto"""
     C = []
@@ -5983,30 +6190,7 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a, quiero=("ojos", "boca"), ver=False)
                         s_ = slice(int(h_ * f / nf), int(h_ * (f + 1) / nf)), slice(int(w_ * c / nc), int(w_ * (c + 1) / nc))
                         b = op[s_]
                         g = I[s_]
-                        # solo la mancha principal (la sombrita bajo la boca no cuenta)
-                        st = max(2, round(max(b.shape) / 110))  # hojas enormes: con una de cada tantas basta
-                        M_ = [z for z in _manchas(b[::st, ::st])]
-                        z = max(M_, key=len, default=np.zeros((0, 2), int))
-                        if len(z) < 6:
-                            D.append(None)
-                            continue
-                        z = z * st
-                        al, an = np.ptp(z[:, 0]) / b.shape[0], np.ptp(z[:, 1]) / b.shape[1]
-                        px = g[z[:, 0], z[:, 1], :3]
-                        hh, ss, vv = _hsv(px)
-                        x = z[:, 1]
-                        cen = z[np.abs(x - x.mean()) < 0.12 * np.ptp(x) + 1][:, 0].mean()
-                        ext = z[np.abs(x - x.mean()) > 0.36 * np.ptp(x)][:, 0].mean()
-                        D.append(
-                            dict(
-                                al=al,
-                                an=an,
-                                area=len(z) * st * st / b.size,
-                                curva=(cen - ext) / b.shape[0],
-                                blanco=float(((ss < 0.15) & (vv > 0.8)).mean()),
-                                oscuro=float((vv < 0.3).mean()),
-                            )
-                        )
+                        D.append(medir_dibujo(b, g))
                 if sum(x is not None for x in D) < 3 or not (0 <= c0 < nc and 0 <= f0 < nf):
                     continue
                 ys = np.mean([P[u[v]] for p in ps for v in p.vertices], axis=0)
@@ -6090,30 +6274,48 @@ def hojas_de_cara(L, Z, P, ca, x0, hc, H, a, quiero=("ojos", "boca"), ver=False)
         info.append(traduce("ojos con sus propios dibujos") if q == "ojos" else traduce("boca con sus propios dibujos"))
     if bo and "boca" in quiero and "a" not in E and len([d for d in bo["D"] if d]) > 2:
         armar(bo, traduce("Boca %d")[:-3])
-        D = bo["D"]
-        n = lambda i: traduce("Boca %d") % (i + 1)
-        ab = [i for i, d in enumerate(D) if d and d["al"] > 0.1 and d["al"] > 0.22 * d["an"]]
-        op_ = [i for i in ab if D[i]["blanco"] < 0.35] or ab
-        ce = [i for i, d in enumerate(D) if d and i not in ab]
-        if op_:
-            A = max(op_, key=lambda i: D[i]["area"])
-            resto = [i for i in op_ if i != A] or [A]
-            Uu = min(resto, key=lambda i: D[i]["area"])
-            r1 = [i for i in resto if i != Uu] or resto
-            O_ = max(r1, key=lambda i: D[i]["al"] / max(D[i]["an"], 0.01))
-            r2 = [i for i in r1 if i != O_] or r1
-            Ee = max(r2, key=lambda i: D[i]["an"] / max(D[i]["al"], 0.01))
-            di = [i for i in ab if D[i]["blanco"] >= 0.35]
-            Ii = max(di, key=lambda i: D[i]["an"]) if di else Ee
-            for k_, i in (("a", A), ("i", Ii), ("u", Uu), ("e", Ee), ("o", O_)):
-                E[k_] = [n(i)]
-            info.append(traduce("boca con sus propios dibujos"))
-        ri = [i for i in ce if D[i]["curva"] > 0.012]
-        tr = [i for i in ce if D[i]["curva"] < -0.012]
-        if ri:
-            E.setdefault("joy", []).append(n(max(ri, key=lambda i: D[i]["curva"])))
-        if tr:
-            E.setdefault("sorrow", []).append(n(min(tr, key=lambda i: D[i]["curva"])))
+        elegir_bocas(bo["D"], lambda i: traduce("Boca %d") % (i + 1), E, info)
+    if "boca" in quiero and "a" not in E:  # dibujos que el modelo cambia con un control propio
+        for o in L:
+            for w, nom, (u0, v0), G in controles_uv(o):
+                if "%s 1" % nom not in caritas([(o, "")]) or not o.data.uv_layers:
+                    continue
+                q = P[de_malla(L, Z, o)]
+                if abs(q[:, 0].mean() - x0) > 0.012 * H or not ca[de_malla(L, Z, o)].all():
+                    continue
+                im = mirar_material(o.material_slots[0].material, False)["img"]
+                if not im or not im.size[0] or im.channels < 4:
+                    continue
+                I = np.empty(im.size[0] * im.size[1] * 4, np.float32)
+                im.pixels.foreach_get(I)
+                I = I.reshape(im.size[1], im.size[0], 4)
+                uv = np.array([x.uv[:] for x in next((x for x in o.data.uv_layers if x.active_render), o.data.uv_layers[0]).data])
+                lo, hi = uv.min(0), uv.max(0)
+                T_ = []
+                for u, v in G:
+                    a_, b_ = (lo + (u, v)) * im.size, (hi + (u, v)) * im.size
+                    g = I[max(0, int(a_[1])) : max(0, int(b_[1])), max(0, int(a_[0])) : max(0, int(b_[0]))][::-1]
+                    T_.append(g if min(g.shape[:2]) > 4 else None)
+                T2 = [g for g in T_ if g is not None]
+                if len(T2) < 3:
+                    continue
+                op = [g[..., 3] > 0.5 for g in T2]
+                if np.mean([x.mean() for x in op]) > 0.7:  # el dibujo trae la piel pintada detras: esa no cuenta
+                    k8 = lambda n: max(1, n // 8)
+                    bo_ = [
+                        np.concatenate(
+                            [g[k8(len(g)) : 2 * k8(len(g))].reshape(-1, 4), g[-2 * k8(len(g)) : -k8(len(g))].reshape(-1, 4)]
+                        )
+                        for g in T2
+                    ]
+                    bo_ = np.concatenate(bo_)
+                    piel = np.median(bo_[bo_[:, 3] > 0.5][:, :3], axis=0)
+                    ver_ = lambda g: (g[..., 3] > 0.5) & (np.abs(g[..., :3] - piel).max(-1) > 0.17)
+                else:
+                    ver_ = lambda g: g[..., 3] > 0.5
+                D = [None if g is None else medir_dibujo(ver_(g), g) for g in T_]
+                if len([d for d in D if d]) > 2:
+                    elegir_bocas(D, lambda i: "%s %d" % (nom, i + 1), E, info)
     return E, info
 
 

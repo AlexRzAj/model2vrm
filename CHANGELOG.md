@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.13.0
+
+- **Animation rigs**: a mouth that changes its drawing with a controller (UV Warp driven by a bone) now travels to the VRM. Check **Mouth** and the vowels are picked from the model's own drawings.
+- Gaze made with one shape key per axis (`Look_X`, `Mirada_Y`...) is exported as look left, right, up and down.
+- Drawn mouths with skin painted behind them are measured correctly, and a closed mouth with a fang is no longer taken for an open one.
+
 ## 2.12.1
 
 - Fixed: flat eyes turned in place instead of looking around. If the model has its own shape keys to move each eye (`L left`, `R left`, `L up`...), those are used for the gaze.
